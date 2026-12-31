@@ -1,6 +1,30 @@
 import Photos
 import UIKit
 
+extension MediaItem {
+    var imageRevision: UInt64 {
+        let modified: Date?
+        switch origin {
+        case .photos(let asset): modified = asset.modificationDate
+        case .file: modified = date
+        }
+        return modified?.timeIntervalSinceReferenceDate.bitPattern ?? 0
+    }
+}
+
+/// First try a high-quality, local PhotoKit rendition. When it lives in
+/// iCloud a grid tile can still use a small local proxy. Only a viewer may
+/// initiate a download, and a failed attempt never retries indefinitely.
+enum PhotoRequestStage: Equatable {
+    case local, localProxy, cloud
+
+    func fallback(mode: ImageMode, visibleViewer: Bool) -> Self? {
+        guard self == .local else { return nil }
+        if mode == .thumbnail { return .localProxy }
+        return visibleViewer ? .cloud : nil
+    }
+}
+
 /// A pending view owns its ticket. Reuse or deallocation revokes delivery
 /// immediately, even if a result has already been posted to the main queue.
 final class ImageTicket: @unchecked Sendable {
@@ -36,15 +60,35 @@ final class ImagePipeline {
 
     private final class Listener {
         weak var ticket: ImageTicket?
+        let isViewer: Bool
+        let onCloudOnly: (() -> Void)?
         let completion: (UIImage?) -> Void
 
-        init(_ ticket: ImageTicket, completion: @escaping (UIImage?) -> Void) {
+        init(_ ticket: ImageTicket, isViewer: Bool, onCloudOnly: (() -> Void)?, completion: @escaping (UIImage?) -> Void) {
             self.ticket = ticket
+            self.isViewer = isViewer
+            self.onCloudOnly = onCloudOnly
             self.completion = completion
         }
 
-        func deliver(_ image: UIImage?) {
-            if ticket?.claimDelivery() == true { completion(image) }
+        func deliver(_ image: UIImage?, cloudOnly: Bool = false) {
+            guard ticket?.claimDelivery() == true else { return }
+            if cloudOnly { onCloudOnly?() }
+            completion(image)
+        }
+    }
+
+    /// Pending main-queue deliveries keep the same object as the cache.
+    /// Invalidating a revision also revokes results already queued for display.
+    private final class Preview: NSObject {
+        let itemID: String
+        let key: NSString
+        var image: UIImage?
+
+        init(itemID: String, key: String, image: UIImage?) {
+            self.itemID = itemID
+            self.key = key as NSString
+            self.image = image
         }
     }
 
@@ -56,6 +100,11 @@ final class ImagePipeline {
         var listeners: [UUID: Listener] = [:]
         var file: FilePreviewOperation?
         var photoID: PHImageRequestID?
+        var cloudTask: Task<Void, Never>?
+
+        var hasViewer: Bool {
+            listeners.values.contains { $0.isViewer && $0.ticket?.pending == true }
+        }
 
         init(_ item: MediaItem, _ size: CGSize, _ mode: ImageMode, _ priority: ImageBudget.Priority) {
             self.item = item
@@ -66,11 +115,12 @@ final class ImagePipeline {
     }
 
     private let photos = PHCachingImageManager()
-    private let thumbnails = NSCache<NSString, UIImage>()
+    private let thumbnails = NSCache<NSString, Preview>()
+    private let previews = NSHashTable<Preview>.weakObjects()
     private let files = OperationQueue()
     private var budget = ImageBudget()
     private var active: [String: Flight] = [:]
-    private var warmPhotos: [(key: String, asset: PHAsset)] = []
+    private var warmPhotos: [(key: String, itemID: String, asset: PHAsset)] = []
     private var warmSize: CGSize = .zero
     private var observers: [NSObjectProtocol] = []
     private var generation: UInt = 0
@@ -106,6 +156,7 @@ final class ImagePipeline {
     }
 
     func request(_ item: MediaItem, pixels: CGSize, mode: ImageMode, speculative: Bool = false,
+                 onCloudOnly: (() -> Void)? = nil,
                  completion: @escaping (UIImage?) -> Void) -> ImageTicket {
         let size = ImageSizing.target(pixels, mode: mode)
         let key = identity(item, size, mode)
@@ -128,22 +179,23 @@ final class ImagePipeline {
             Task { @MainActor in
                 guard let self, let flight, self.active[key] === flight else { return }
                 flight.listeners.removeValue(forKey: id)
-                if flight.listeners.isEmpty {
-                    self.discard(key)
+                if flight.listeners.isEmpty || (flight.cloudTask != nil && !flight.hasViewer) {
+                    self.discard(key, notify: true)
                     self.schedule()
                 }
             }
         }
-        flight.listeners[id] = Listener(ticket, completion: completion)
+        flight.listeners[id] = Listener(ticket, isViewer: priority == .viewer, onCloudOnly: onCloudOnly,
+                                        completion: completion)
         return ticket
     }
 
-    private func deferred(_ image: UIImage?, completion: @escaping (UIImage?) -> Void) -> ImageTicket {
+    private func deferred(_ preview: Preview?, completion: @escaping (UIImage?) -> Void) -> ImageTicket {
         let ticket = ImageTicket()
         let epoch = generation
         DispatchQueue.main.async { [weak ticket, weak self] in
             guard ticket?.claimDelivery() == true else { return }
-            completion(self?.generation == epoch ? image : nil)
+            completion(self?.generation == epoch ? preview?.image : nil)
         }
         return ticket
     }
@@ -172,7 +224,7 @@ final class ImagePipeline {
                     if warmPhotos.count == maxPhotos {
                         removed.append(warmPhotos.removeFirst().asset)
                     }
-                    warmPhotos.append((key, asset))
+                    warmPhotos.append((key, item.id, asset))
                     added.append(asset)
                 }
             case .file:
@@ -206,6 +258,26 @@ final class ImagePipeline {
         for key in Array(active.keys) { discard(key, notify: true) }
     }
 
+    /// Same-library edits and deletions need not blank every other visible
+    /// tile or cancel an unrelated open photo on a library refresh.
+    func invalidate(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        for preview in previews.allObjects where ids.contains(preview.itemID) {
+            preview.image = nil
+            thumbnails.removeObject(forKey: preview.key)
+        }
+        for key in active.compactMap({ ids.contains($0.value.item.id) ? $0.key : nil }) {
+            discard(key, notify: true)
+        }
+        let removed = warmPhotos.filter { ids.contains($0.itemID) }
+        if !removed.isEmpty {
+            warmPhotos.removeAll { ids.contains($0.itemID) }
+            photos.stopCachingImages(for: removed.map { $0.asset }, targetSize: warmSize,
+                                     contentMode: .aspectFill, options: photoOptions(.thumbnail))
+        }
+        schedule()
+    }
+
     private func memoryPressure() {
         recovering = true
         trim()
@@ -236,6 +308,7 @@ final class ImagePipeline {
         guard let flight = active.removeValue(forKey: key) else { return }
         budget.remove(key)
         flight.file?.cancel()
+        flight.cloudTask?.cancel()
         if let requestID = flight.photoID { photos.cancelImageRequest(requestID) }
         if notify, !flight.listeners.isEmpty {
             let listeners = flight.listeners
@@ -244,20 +317,14 @@ final class ImagePipeline {
     }
 
     private func identity(_ item: MediaItem, _ size: CGSize, _ mode: ImageMode) -> String {
-        let version: Date?
-        switch item.origin {
-        case .photos(let asset): version = asset.modificationDate
-        case .file: version = item.date
-        }
-        let revision = version?.timeIntervalSinceReferenceDate.bitPattern ?? 0
-        return "\(mode).\(Int(size.width))x\(Int(size.height)).\(revision).\(item.id)"
+        "\(mode).\(Int(size.width))x\(Int(size.height)).\(item.imageRevision).\(item.id)"
     }
 
-    private func photoOptions(_ mode: ImageMode) -> PHImageRequestOptions {
+    private func photoOptions(_ mode: ImageMode, stage: PhotoRequestStage = .local) -> PHImageRequestOptions {
         let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = false
+        options.isNetworkAccessAllowed = stage == .cloud
         options.isSynchronous = false
-        options.deliveryMode = .highQualityFormat
+        options.deliveryMode = stage == .localProxy ? .fastFormat : .highQualityFormat
         options.resizeMode = mode == .thumbnail ? .fast : .exact
         options.version = .current
         return options
@@ -299,41 +366,86 @@ final class ImagePipeline {
     }
 
     private func begin(_ flight: Flight, key: String) {
-        let size = flight.size
-        let mode = flight.mode
-        let finish: @Sendable (UIImage?) -> Void = { [weak self, weak flight] image in
-            DispatchQueue.main.async { [weak self, weak flight] in
-                guard let self, let flight, self.active[key] === flight else { return }
-                self.active.removeValue(forKey: key)
-                self.budget.remove(key)
-                self.schedule()
-                if mode == .thumbnail, !self.recovering, !self.inBackground,
-                   let image, let bitmap = image.cgImage {
-                    let cost = bitmap.bytesPerRow * bitmap.height
-                    if cost <= 4 * 1024 * 1024 {
-                        self.thumbnails.setObject(image, forKey: key as NSString, cost: cost)
-                    }
-                }
-                let epoch = self.generation
-                for listener in flight.listeners.values {
-                    listener.deliver(self.generation == epoch ? image : nil)
-                }
-            }
-        }
         switch flight.item.origin {
         case .photos(let asset):
-            flight.photoID = photos.requestImage(
-                for: asset, targetSize: size, contentMode: mode == .thumbnail ? .aspectFill : .aspectFit,
-                options: photoOptions(mode)
-            ) { image, info in
-                let cancelled = info?[PHImageCancelledKey] as? Bool == true
-                finish(cancelled || info?[PHImageErrorKey] != nil ? nil : image)
-            }
+            requestPhoto(asset, flight: flight, key: key, stage: .local)
         case .file(let url):
-            let operation = FilePreviewOperation(item: flight.item, url: url, size: size, mode: mode, finish: finish)
-            operation.queuePriority = flight.priority.speculative ? .low : (mode == .full ? .veryHigh : .normal)
+            let operation = FilePreviewOperation(item: flight.item, url: url, size: flight.size, mode: flight.mode) {
+                [weak self, weak flight] image in
+                DispatchQueue.main.async { [weak self, weak flight] in
+                    guard let self, let flight else { return }
+                    self.finish(flight, key: key, image: image)
+                }
+            }
+            operation.queuePriority = flight.priority.speculative ? .low : (flight.mode == .full ? .veryHigh : .normal)
             flight.file = operation
             files.addOperation(operation)
+        }
+    }
+
+    private func requestPhoto(_ asset: PHAsset, flight: Flight, key: String, stage: PhotoRequestStage) {
+        flight.photoID = photos.requestImage(
+            for: asset, targetSize: flight.size, contentMode: flight.mode == .thumbnail ? .aspectFill : .aspectFit,
+            options: photoOptions(flight.mode, stage: stage)
+        ) { [weak self, weak flight] image, info in
+            let cancelled = info?[PHImageCancelledKey] as? Bool == true
+            let failed = info?[PHImageErrorKey] != nil
+            let inCloud = info?[PHImageResultIsInCloudKey] as? Bool == true
+            DispatchQueue.main.async { [weak self, weak flight] in
+                guard let self, let flight, self.active[key] === flight else { return }
+                flight.photoID = nil
+                if !cancelled, image == nil, inCloud,
+                   let next = stage.fallback(mode: flight.mode, visibleViewer: flight.hasViewer) {
+                    if next == .cloud {
+                        self.scheduleDownload(flight, key: key)
+                    } else {
+                        self.requestPhoto(asset, flight: flight, key: key, stage: next)
+                    }
+                    return
+                }
+                let result = cancelled || failed ? nil : image
+                self.finish(flight, key: key, image: result, cache: stage != .localProxy,
+                            cloudOnly: !cancelled && result == nil && (inCloud || stage == .localProxy))
+            }
+        }
+    }
+
+    private func scheduleDownload(_ flight: Flight, key: String) {
+        // A brief swipe past an offloaded photo shouldn't fetch its original.
+        // Release the admission slot even if PhotoKit stops responding offline.
+        flight.cloudTask = Task { [weak self, weak flight] in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard let self, let flight, self.active[key] === flight,
+                  case .photos(let asset) = flight.item.origin else { return }
+            guard flight.hasViewer, !self.inBackground else {
+                self.discard(key, notify: true)
+                self.schedule()
+                return
+            }
+            self.requestPhoto(asset, flight: flight, key: key, stage: .cloud)
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            guard self.active[key] === flight else { return }
+            self.discard(key, notify: true)
+            self.schedule()
+        }
+    }
+
+    private func finish(_ flight: Flight, key: String, image: UIImage?, cache: Bool = true,
+                        cloudOnly: Bool = false) {
+        guard active[key] === flight else { return }
+        active.removeValue(forKey: key)
+        budget.remove(key)
+        flight.cloudTask?.cancel()
+        schedule()
+        let preview = Preview(itemID: flight.item.id, key: key, image: image)
+        previews.add(preview)
+        if cache, flight.mode == .thumbnail, !recovering, !inBackground,
+           let bitmap = image?.cgImage, bitmap.height > 0, bitmap.bytesPerRow <= 4 * 1024 * 1024 / bitmap.height {
+            thumbnails.setObject(preview, forKey: preview.key, cost: bitmap.bytesPerRow * bitmap.height)
+        }
+        let epoch = generation
+        for listener in flight.listeners.values {
+            listener.deliver(generation == epoch ? preview.image : nil, cloudOnly: cloudOnly)
         }
     }
 }

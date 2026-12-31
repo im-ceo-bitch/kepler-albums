@@ -7,6 +7,16 @@ private final class ViewerPresentation: UIPresentationController {
     override var shouldRemovePresentersView: Bool { false }
     override var frameOfPresentedViewInContainerView: CGRect { containerView?.bounds ?? .zero }
 
+    override func presentationTransitionDidEnd(_ completed: Bool) {
+        super.presentationTransitionDidEnd(completed)
+        if !completed { (presentedViewController as? MediaViewerController)?.notifyDismissed() }
+    }
+
+    override func dismissalTransitionDidEnd(_ completed: Bool) {
+        super.dismissalTransitionDidEnd(completed)
+        if completed { (presentedViewController as? MediaViewerController)?.notifyDismissed() }
+    }
+
     override func containerViewWillLayoutSubviews() {
         super.containerViewWillLayoutSubviews()
         presentedView?.frame = frameOfPresentedViewInContainerView
@@ -55,7 +65,7 @@ private final class ViewerTransition: NSObject, UIViewControllerAnimatedTransiti
             layer.layoutIfNeeded()
         }
         let page = viewer.currentPage
-        let source = viewer.thumbnailAt?(viewer.index)
+        let source = viewer.thumbnailForPage(viewer.index)
         let bitmap = page?.preview ?? source?.image
         let duration = transitionDuration(using: context)
         layer.alpha = opening ? 0 : 1

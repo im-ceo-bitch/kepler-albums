@@ -34,14 +34,6 @@ struct MemoriesScreen: View {
                                 }
                             }
                         }
-                        if index.usesFileDates {
-                            Text(L("Dates in this folder come from the files and may differ from capture dates.",
-                                   "В этой папке подборки составлены по датам файлов. Даты съёмки могут отличаться."))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 24)
-                        }
                     }
                     .padding(.horizontal, Style.page)
                     .padding(.bottom, 32)
@@ -57,8 +49,8 @@ struct MemoriesScreen: View {
                             .font(.title2.bold())
                     }
                 } description: {
-                    Text(L("Choose a source with photos or videos from earlier days. Screenshots and screen recordings appear only if marked as favorites.",
-                           "Выберите источник с фото или видео за прошлые дни. Снимки и записи экрана попадут сюда только из «Избранного»."))
+                    Text(L("Photos and videos from earlier days appear here. Screenshots and screen recordings are included only if marked as favorites.",
+                           "Здесь появятся фото и видео за прошлые дни. Снимки и записи экрана попадут сюда только из «Избранного»."))
                 }
             }
         }
@@ -82,6 +74,7 @@ struct MemoriesScreen: View {
                     .overlay {
                         MemoryArtwork(candidates: details?.covers ?? [])
                             .id(details?.covers.map(\.id) ?? [])
+                            .id(details?.covers.map(\.imageRevision) ?? [])
                     }
                     .overlay(alignment: .bottomLeading) {
                         if overlayTitle {

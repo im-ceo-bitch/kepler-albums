@@ -9,6 +9,8 @@ on:
       - 'Configuration/**'
       - 'Tests/**'
       - '.github/workflows/ios-tests.yml'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -59,7 +61,7 @@ jobs:
           with open(sys.argv[1]) as file:
               results = json.load(file)
           print({key: results.get(key) for key in ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests")})
-          if results["passedTests"] < 117 or results["failedTests"] or results["skippedTests"]:
+          if results["passedTests"] < 133 or results["failedTests"] or results["skippedTests"]:
               sys.exit("The full Albums test suite must run and pass")
           PYTHON
       - name: Collect only the four procedural simulator fixtures
@@ -67,7 +69,7 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR_UDID" -b
           app_data="$(xcrun simctl get_app_container "$SIMULATOR_UDID" app.iumrah.albums data)"
           mkdir -p "$RUNNER_TEMP/visual-check"
-          for tab in albums library memories search; do
+          for tab in albums memories search viewer; do
             cp "$app_data/Library/Caches/AlbumsSyntheticScreens/$tab.png" "$RUNNER_TEMP/visual-check/$tab.png"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

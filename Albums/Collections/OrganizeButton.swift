@@ -14,45 +14,33 @@ private struct AlbumBatch: Hashable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
-/// The callback crosses a modal dismissal. A stable box keeps the exact selection
-/// instead of capturing a previous render's array in an onDismiss closure.
-private final class PendingImport {
-    var batch = [MediaItem]()
-}
-
 /// Mount this directly in a toolbar so the picker outlives any popup menu.
 struct OrganizeButton: View {
     let album: Album
     @ObservedObject var personal: PersonalAlbums
-    var importSelection: (([MediaItem]) -> Void)? = nil
+    @EnvironmentObject private var store: LibraryStore
     var oldestFirst = false
     var onSelecting: ((Bool) -> Void)? = nil
     @State private var session: SelectionSession?
-    @State private var pending = PendingImport()
 
     var body: some View {
         Button {
             let ordered = oldestFirst ? Array(album.items.reversed()) : album.items
-            pending.batch = []
+            store.selecting = true
             onSelecting?(true)
             session = SelectionSession(album: album, ordered: ordered, oldestFirst: oldestFirst)
         } label: {
             Label(L("Select", "Выбрать"), systemImage: "checkmark.circle").labelStyle(.iconOnly)
         }
         .accessibilityIdentifier("album.select")
-        .disabled(!personal.ready && importSelection == nil)
+        .disabled(store.writing || (album.items.isEmpty && !personal.ready))
         .fullScreenCover(item: $session, onDismiss: {
+            store.selecting = false
             onSelecting?(false)
-            guard !pending.batch.isEmpty else { return }
-            let batch = pending.batch
-            pending.batch = []
-            importSelection?(batch)
         }) { current in
             AlbumSelection(album: current.album, ordered: current.ordered, oldestFirst: current.oldestFirst,
-                           personal: personal, canImport: importSelection != nil) { batch in
-                pending.batch = batch
-                session = nil
-            }
+                           personal: personal)
+                .environmentObject(store)
         }
     }
 }
@@ -62,8 +50,7 @@ private struct AlbumSelection: View {
     let ordered: [MediaItem]
     let oldestFirst: Bool
     @ObservedObject var personal: PersonalAlbums
-    let canImport: Bool
-    let requestImport: ([MediaItem]) -> Void
+    @EnvironmentObject private var store: LibraryStore
 
     @Environment(\.dismiss) private var dismiss
     @State private var selection = IndexSet()
@@ -73,6 +60,7 @@ private struct AlbumSelection: View {
     @State private var title = ""
     @State private var deleting = false
     @State private var removing = false
+    @State private var submitting = false
     @State private var issue: String?
 
     private var custom: Bool { personal.album(id: album.id) != nil }
@@ -136,16 +124,13 @@ private struct AlbumSelection: View {
             } message: { originalsStay }
             .collectionIssue($issue)
         }
-        .disabled(personal.saving)
-        .interactiveDismissDisabled(personal.saving)
-        .onChange(of: personal.ready) { _, ready in
-            if !ready { dismiss() }
-        }
+        .disabled(personal.saving || submitting || store.writing)
+        .interactiveDismissDisabled(personal.saving || submitting || store.writing)
     }
 
     private var originalsStay: some View {
-        Text(L("Originals in Photos and Files will stay in place.",
-               "Оригиналы в «Фото» и «Файлах» останутся на месте."))
+        Text(L("Originals in Photos will stay in place.",
+               "Оригиналы в «Фото» останутся на месте."))
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -218,6 +203,7 @@ private struct AlbumSelection: View {
                     Text(L("Add to this album", "Добавить в этот альбом"))
                 }.buttonStyle(SourceButtonStyle())
             } else {
+                let favorited = allFavorites
                 HStack(spacing: 12) {
                     if personal.ready {
                         Button {
@@ -226,21 +212,33 @@ private struct AlbumSelection: View {
                             Text(L("Add to album", "В альбом"))
                         }.buttonStyle(SourceButtonStyle())
                     }
-                    if canImport {
-                        Button {
-                            requestImport(selectedItems)
-                        } label: {
-                            Text(L("Save to Photos", "В «Фото»"))
-                        }
-                        .buttonStyle(SourceButtonStyle(primary: !personal.ready))
-                        .accessibilityLabel(L("Import selected items to Photos", "Импортировать выбранное в «Фото»"))
+                    Button {
+                        write(selectedItems, favorite: !favorited)
+                    } label: {
+                        Image(systemName: favorited ? "heart.fill" : "heart").font(.title2)
+                            .frame(minWidth: 44, minHeight: 44)
                     }
+                    .accessibilityLabel(favorited ? L("Remove from Favorites", "Убрать из избранного") :
+                                                        L("Add to Favorites", "В избранное"))
+                    .accessibilityIdentifier("selection.favorite")
                     if custom {
-                        Button { removing = true } label: {
-                            Image(systemName: "minus.circle").font(.title2)
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .accessibilityLabel(L("Remove from album", "Убрать из альбома"))
+                        Menu {
+                            Button { removing = true } label: {
+                                Label(L("Remove from album", "Убрать из альбома"), systemImage: "minus.circle")
+                            }
+                            Button(role: .destructive) { write(selectedItems, favorite: nil) } label: {
+                                Label(L("Delete from Photos", "Удалить из медиатеки «Фото»"), systemImage: "trash")
+                            }
+                        } label: { trashLabel }
+                        .accessibilityLabel(L("Removal options", "Варианты удаления"))
+                        .accessibilityIdentifier("selection.deleteMenu")
+                    } else {
+                        Button(role: .destructive) {
+                            write(selectedItems, favorite: nil)
+                        } label: { trashLabel }
+                        .tint(.red)
+                        .accessibilityLabel(L("Delete from Photos", "Удалить из медиатеки «Фото»"))
+                        .accessibilityIdentifier("selection.delete")
                     }
                 }
             }
@@ -249,6 +247,35 @@ private struct AlbumSelection: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity)
         .background(.bar)
+    }
+
+    private var trashLabel: some View {
+        Group {
+            if store.deleting { ProgressView() }
+            else { Image(systemName: "trash").font(.title2) }
+        }.frame(minWidth: 44, minHeight: 44)
+    }
+
+    private var allFavorites: Bool {
+        let snapshot = items
+        return !selection.isEmpty && selection.allSatisfy { snapshot.indices.contains($0) && snapshot[$0].isFavorite }
+    }
+
+    /// PhotoKit owns the confirmation dialog. Keep the selection on rejection.
+    private func write(_ batch: [MediaItem], favorite: Bool?) {
+        guard !submitting, !store.writing, !adding, !batch.isEmpty, batch.count == selection.count else { return }
+        submitting = true
+        Task { @MainActor in
+            defer { submitting = false }
+            do {
+                let success: Bool
+                if let favorite { success = try await store.setFavorite(favorite, for: batch) }
+                else { success = try await store.deleteFromLibrary(batch) }
+                if success { dismiss() }
+            } catch {
+                issue = error.localizedDescription
+            }
+        }
     }
 
     private func openAvailable() {
@@ -304,10 +331,10 @@ private struct AlbumDestination: View {
                 Text(L("New album", "Новый альбом"))
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(L("Albums stay on this device for the current source. Originals are unchanged.",
-                           "Альбомы хранятся на этом устройстве для выбранного источника. Оригиналы не изменятся."))
+                    Text(L("Personal albums stay in Albums on this iPhone. Originals are unchanged.",
+                           "Личные альбомы хранятся в Albums на этом iPhone. Оригиналы не изменятся."))
                     if !hints.isEmpty {
-                        Text(L("Also in source albums · ", "Есть в альбомах источника · ") +
+                        Text(L("Also in Photos · ", "Есть в альбомах «Фото» · ") +
                              hints.joined(separator: ", "))
                     }
                 }
@@ -391,8 +418,8 @@ private func collectionIssueMessage(_ error: Error) -> String {
     case .duplicate:
         return L("An album already uses that name.", "Альбом с таким названием уже есть.")
     case .missing, .outdated:
-        return L("The source changed. Close the picker and refresh the source.",
-                 "Источник изменился. Закройте выбор и обновите источник.")
+        return L("The library changed. Select the items again.",
+                 "Медиатека изменилась. Выберите объекты заново.")
     default:
         return L("Check free space and try again.", "Проверьте свободное место и повторите попытку.")
     }

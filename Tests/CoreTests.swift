@@ -129,3 +129,52 @@ final class CoreTests: XCTestCase {
         }
     }
 }
+
+extension CoreTests {
+    func testCatalogDeltaDistinguishesFavoriteChangesFromUnrelatedPhotoEdits() {
+        let a = makeItem(1), b = makeItem(2)
+        var favorite = a
+        favorite.isFavorite = true
+        let initial = Catalog(SourceSnapshot(items: [b, a]))
+        let updated = Catalog(SourceSnapshot(items: [b, favorite]))
+        let delta = CatalogDelta(from: initial, to: updated) { _ in 0 }
+        XCTAssertTrue(delta.changed)
+        XCTAssertTrue(delta.removed.isEmpty)
+        XCTAssertTrue(delta.edited.isEmpty)
+        let edited = CatalogDelta(from: initial, to: updated) { $0.isFavorite ? 1 : 0 }
+        XCTAssertEqual(edited.edited, [a.id])
+        XCTAssertFalse(CatalogDelta(from: initial, to: initial) { _ in 0 }.changed)
+    }
+
+    func testCatalogDeltaHandlesDeletionInsertionReorderAndLastAsset() {
+        let a = makeItem(1), b = makeItem(2), c = makeItem(3)
+        let before = Catalog(SourceSnapshot(items: [a, b]))
+        let after = Catalog(SourceSnapshot(items: [c, a]))
+        let mixed = CatalogDelta(from: before, to: after) { _ in 0 }
+        XCTAssertTrue(mixed.changed)
+        XCTAssertEqual(mixed.removed, [b.id])
+        XCTAssertTrue(CatalogDelta(from: before, to: Catalog(SourceSnapshot(items: [b, a]))) { _ in 0 }.changed)
+        let empty = CatalogDelta(from: after, to: Catalog(SourceSnapshot())) { _ in 0 }
+        XCTAssertEqual(empty.removed, [c.id, a.id])
+        XCTAssertTrue(empty.changed)
+    }
+
+    func testCatalogDeltaSeesAlbumOnlyChanges() {
+        let items = [makeItem(1), makeItem(2)]
+        func source(_ title: String, _ members: [MediaItem]) -> Catalog {
+            Catalog(SourceSnapshot(items: items, albums: [SourceAlbum(id: "a", name: title, items: members)]))
+        }
+        let before = source("Travel", items)
+        XCTAssertFalse(CatalogDelta(from: before, to: source("Travel", items)) { _ in 0 }.changed)
+        XCTAssertTrue(CatalogDelta(from: before, to: source("Trip", items)) { _ in 0 }.changed)
+        XCTAssertTrue(CatalogDelta(from: before, to: source("Travel", [items[0]])) { _ in 0 }.changed)
+    }
+
+    func testTimelineRevisionIsStableForRepeatedNavigationButChangesOnReindex() throws {
+        let items = [makeItem(1), makeItem(2)]
+        let index = TimelineIndex(items: items, calendar: .current)
+        let id = try XCTUnwrap(index.days.first?.id)
+        XCTAssertEqual(index.album(id: id)?.revision, index.revision)
+        XCTAssertNotEqual(TimelineIndex(items: items, calendar: .current).album(id: id)?.revision, index.revision)
+    }
+}

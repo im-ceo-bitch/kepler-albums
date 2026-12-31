@@ -746,19 +746,19 @@
       }
     },
     "NSPhotoLibraryUsageDescription": {
-      "comment": "Explain viewing, duplicate checking and confirmed imports.",
+      "comment": "Describe Photos access and library edits.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show your photos and videos, check for duplicates and save files you choose to Photos."
+            "value": "Albums shows your photos and videos and lets you mark favorites or delete selected items from your Photos library."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Доступ нужен для просмотра фото и видео, проверки дубликатов и сохранения выбранных файлов в «Фото»."
+            "value": "Albums показывает фото и видео, позволяет добавлять их в избранное и удалять выбранные объекты из медиатеки «Фото»."
           }
         }
       }

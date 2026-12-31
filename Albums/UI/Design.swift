@@ -99,6 +99,10 @@ struct Cover: View {
             .onChange(of: (side * scale).rounded()) { _, target in
                 loader.start(item, pixels: target)
             }
+            .onChange(of: item.imageRevision) { _, _ in
+                loader.stop()
+                loader.start(item, pixels: (side * scale).rounded())
+            }
             .onDisappear { loader.stop() }
         }
         .aspectRatio(1, contentMode: .fit)
@@ -109,7 +113,6 @@ struct Cover: View {
 struct AlbumTile: View {
     let album: Album
     let pinned: Bool
-    let folder: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -121,7 +124,7 @@ struct AlbumTile: View {
                                        startPoint: UnitPoint(x: 0.5, y: 0.63), endPoint: .bottom)
                             .overlay(alignment: .bottomLeading) {
                                 Image(systemName: pinned ? "pin.fill" :
-                                        (album.kind?.symbol ?? (folder ? "folder.fill" : "rectangle.stack.fill")))
+                                        (album.kind?.symbol ?? "rectangle.stack.fill"))
                                     .font(.system(size: 16, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .shadow(color: .black.opacity(0.15), radius: 2)

@@ -2,7 +2,9 @@ import UIKit
 
 final class MediaCell: UICollectionViewCell {
     let photo = UIImageView()
-    private let unavailable = UIImageView(image: UIImage(systemName: "photo.badge.exclamationmark") ?? UIImage(systemName: "photo"))
+    private static let missingIcon = UIImage(systemName: "photo.badge.exclamationmark") ?? UIImage(systemName: "photo")
+    private static let cloudIcon = UIImage(systemName: "icloud.and.arrow.down")
+    private let unavailable = UIImageView(image: MediaCell.missingIcon)
     private let shade = CAGradientLayer()
     private let kind = UIImageView()
     private let duration = UILabel()
@@ -83,20 +85,35 @@ final class MediaCell: UICollectionViewCell {
     }
 
     func configure(_ item: MediaItem, pixels: CGSize) {
-        guard represented?.id != item.id || resolution != pixels else { return }
-        if represented?.id != item.id {
+        let changed = represented?.id != item.id || represented?.imageRevision != item.imageRevision
+        if changed {
             reset()
+        }
+        if changed || represented?.isFavorite != item.isFavorite || represented?.duration != item.duration ||
+           represented?.isLivePhoto != item.isLivePhoto || represented?.isVideo != item.isVideo ||
+           represented?.date != item.date || represented?.isScreenshot != item.isScreenshot {
             represented = item
+            spokenTitle = nil
             kind.image = item.isVideo ? Self.videoIcon :
                 item.isFavorite ? Self.favoriteIcon : item.isLivePhoto ? Self.liveIcon : nil
             duration.text = item.duration.flatMap(Self.durationText)
-        } else { ticket?.cancel() }
+            setNeedsLayout()
+        }
+        // A previously unavailable photo may have downloaded while the
+        // viewer was open. A failed load must not permanently pin the tile.
+        guard changed || resolution != pixels || (ticket == nil && photo.image == nil) else { return }
+        ticket?.cancel()
         resolution = pixels
         generation += 1
         let current = generation
         unavailable.isHidden = true
-        setNeedsLayout()
-        ticket = ImagePipeline.shared.request(item, pixels: pixels, mode: .thumbnail) { [weak self] image in
+        unavailable.image = Self.missingIcon
+        accessibilityHint = nil
+        ticket = ImagePipeline.shared.request(item, pixels: pixels, mode: .thumbnail, onCloudOnly: { [weak self] in
+            guard let self, generation == current, photo.image == nil else { return }
+            unavailable.image = Self.cloudIcon
+            accessibilityHint = L("Open to download from iCloud", "Откройте для загрузки из iCloud")
+        }) { [weak self] image in
             guard let self, generation == current else { return }
             if let image { photo.image = image }
             unavailable.isHidden = photo.image != nil
@@ -125,6 +142,7 @@ final class MediaCell: UICollectionViewCell {
         duration.text = nil
         kind.image = nil
         accessibilityLabel = nil
+        accessibilityHint = nil
     }
     override func prepareForReuse() {
         super.prepareForReuse()

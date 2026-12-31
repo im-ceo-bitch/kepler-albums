@@ -34,9 +34,7 @@ struct ArchiveSearchScreen: View {
             }
         }
         .navigationTitle(L("Search", "Поиск"))
-        .searchable(text: $query, prompt: Text(index.hasFiles
-            ? L("Date, album or file name", "Дата, альбом или имя файла")
-            : L("Date, album or media type", "Дата, альбом или тип медиа")))
+        .searchable(text: $query, prompt: Text(L("Date, album or media type", "Дата, альбом или тип медиа")))
         .task(id: request) {
             guard request != answer?.request else { return }
             answer = nil
@@ -106,12 +104,6 @@ struct ArchiveSearchScreen: View {
                     }
                 } header: {
                     sectionHeading(L("Suggestions", "Подсказки"))
-                } footer: {
-                    if index.hasFiles {
-                        Text(L("Folder search uses file dates, which may differ from capture dates.",
-                               "Поиск по папке использует даты файлов. Они могут отличаться от дат съёмки."))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
                 }
             }
             albumRows(index.albums)

@@ -130,3 +130,70 @@ extension ImagePipelineTests {
         await fulfillment(of: [done], timeout: 5)
     }
 }
+
+extension ImagePipelineTests {
+    func testCloudFallbackRequiresAVisibleViewerAndIsBounded() {
+        XCTAssertEqual(PhotoRequestStage.local.fallback(mode: .thumbnail, visibleViewer: false), .localProxy)
+        XCTAssertEqual(PhotoRequestStage.local.fallback(mode: .thumbnail, visibleViewer: true), .localProxy)
+        XCTAssertNil(PhotoRequestStage.localProxy.fallback(mode: .thumbnail, visibleViewer: false))
+        XCTAssertNil(PhotoRequestStage.local.fallback(mode: .full, visibleViewer: false))
+        XCTAssertEqual(PhotoRequestStage.local.fallback(mode: .full, visibleViewer: true), .cloud)
+        XCTAssertNil(PhotoRequestStage.cloud.fallback(mode: .full, visibleViewer: true))
+    }
+
+    @MainActor func testDeletingAnAssetPreservesOtherRequestsAndAllowsFreshReload() async throws {
+        let first = try fixture()
+        let second = try fixture()
+        let pipeline = ImagePipeline.shared
+        let size = CGSize(width: 85, height: 85)
+        let done = expectation(description: "Only the deleted photo is invalidated")
+        done.expectedFulfillmentCount = 3
+        let revoked = pipeline.request(first, pixels: size, mode: .thumbnail) { image in
+            XCTAssertNil(image)
+            done.fulfill()
+        }
+        let other = pipeline.request(second, pixels: size, mode: .thumbnail) { image in
+            XCTAssertNotNil(image)
+            done.fulfill()
+        }
+        pipeline.invalidate([first.id])
+        let replacement = pipeline.request(first, pixels: size, mode: .thumbnail) { image in
+            XCTAssertNotNil(image)
+            done.fulfill()
+        }
+        defer { [revoked, other, replacement].forEach { $0.cancel() } }
+        await fulfillment(of: [done], timeout: 5)
+    }
+
+    @MainActor func testDeletedPhotoCannotReachAReusedCellFromQueuedCacheHit() async throws {
+        let item = try fixture()
+        let pipeline = ImagePipeline.shared
+        let size = CGSize(width: 64, height: 64)
+        let warmed = expectation(description: "Thumbnail is available")
+        let initial = pipeline.request(item, pixels: size, mode: .thumbnail) { image in
+            XCTAssertNotNil(image)
+            warmed.fulfill()
+        }
+        defer { initial.cancel() }
+        await fulfillment(of: [warmed], timeout: 5)
+        let done = expectation(description: "Cached delivery is revoked")
+        let cached = pipeline.request(item, pixels: size, mode: .thumbnail) { image in
+            XCTAssertNil(image)
+            done.fulfill()
+        }
+        pipeline.invalidate([item.id])
+        defer { cached.cancel() }
+        await fulfillment(of: [done], timeout: 5)
+    }
+
+    @MainActor func testExistingTileUpdatesItsMetadataWithoutAnIDChange() throws {
+        var item = try fixture()
+        let cell = MediaCell(frame: CGRect(x: 0, y: 0, width: 90, height: 90))
+        defer { cell.reset() }
+        cell.configure(item, pixels: cell.bounds.size)
+        let initial = cell.accessibilityLabel
+        item.isFavorite = true
+        cell.configure(item, pixels: cell.bounds.size)
+        XCTAssertNotEqual(initial, cell.accessibilityLabel)
+    }
+}

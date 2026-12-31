@@ -8,6 +8,7 @@ let package = Package(
     targets: [
         .target(name: "Albums", path: "Albums", exclude: [
             "App", "Resources", "Sources", "UI",
+            "Viewer/MovieControls.swift", "Viewer/ViewerFilmstrip.swift",
             "Viewer/MediaViewerController.swift", "Viewer/ViewerPage.swift", "Viewer/ViewerTransition.swift",
             "Imaging/FilePreviewOperation.swift", "Imaging/ImagePipeline.swift",
             "Ingest/FileInspector.swift", "Ingest/PhotoBridge.swift",
