@@ -121,6 +121,15 @@ struct AlbumTile: View {
                         RoundedRectangle(cornerRadius: Style.card, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
                     }
+            } else {
+                RoundedRectangle(cornerRadius: Style.card, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemFill))
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        Image(systemName: pinned ? "pin" : "rectangle.stack")
+                            .font(.largeTitle).foregroundStyle(.secondary)
+                    }
+                    .accessibilityHidden(true)
             }
             Text(verbatim: album.title)
                 .font(.headline)

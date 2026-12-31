@@ -4,6 +4,7 @@ import Photos
 struct FolderResult: Sendable {
     let snapshot: SourceSnapshot
     let name: String
+    let scope: String
     /// Persist only after the UI accepts this snapshot. A provider can refuse persistence.
     let bookmark: Data?
 }

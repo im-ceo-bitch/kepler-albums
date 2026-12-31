@@ -746,19 +746,19 @@
       }
     },
     "NSPhotoLibraryUsageDescription": {
-      "comment": "Explain the local, read-only library view.",
+      "comment": "Explain viewing, duplicate checking and confirmed imports.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Allow Albums to show your photos and videos and organize them into collections on this iPhone."
+            "value": "Show your photos and videos, check for duplicates and save files you choose to Photos."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Разрешите «Альбомам» показывать ваши фотографии и видео и группировать их в подборки на этом iPhone."
+            "value": "Доступ нужен для просмотра фото и видео, проверки дубликатов и сохранения выбранных файлов в «Фото»."
           }
         }
       }

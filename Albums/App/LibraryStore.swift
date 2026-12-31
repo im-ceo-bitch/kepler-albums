@@ -28,6 +28,7 @@ private enum LocalBookmark {
 }
 
 private struct LoadedSource {
+    let scope: String
     let choice: SourceChoice
     let name: String
     let bookmark: Data?
@@ -49,6 +50,7 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published var notice: String?
     @Published var picker = false
 
+    private(set) var collectionScope: String?
     private let defaults = UserDefaults.standard
     private var task: Task<Void, Never>?
     private var generation = 0
@@ -154,11 +156,11 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                     guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == auth else {
                         throw SourceReadError.photosPermission
                     }
-                    result = LoadedSource(choice: .photos, name: L("Photos", "Фото"), bookmark: nil, catalog: index)
+                    result = LoadedSource(scope: "photos", choice: .photos, name: L("Photos", "Фото"), bookmark: nil, catalog: index)
                 case .folder:
                     let folder = try await MediaSources.folder(url: url, bookmark: token, progress: progress)
                     let index = await Self.build(folder.snapshot)
-                    result = LoadedSource(choice: .folder, name: folder.name, bookmark: folder.bookmark, catalog: index)
+                    result = LoadedSource(scope: folder.scope, choice: .folder, name: folder.name, bookmark: folder.bookmark, catalog: index)
                 }
                 try Task.checkCancellation()
                 guard current == generation else { return }
@@ -203,12 +205,14 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 notice = L("This folder must be selected again next time.", "При следующем запуске папку понадобится выбрать заново.")
             }
         }
-        if result.choice == .photos, let id = path.last, result.catalog.album(id: id) == nil {
+        if result.choice == .photos, let id = path.last, !id.hasPrefix("source/personal/"),
+           result.catalog.album(id: id) == nil {
             path.removeAll()
         }
         ImagePipeline.shared.clear()
         choice = result.choice
         name = result.name
+        collectionScope = result.scope
         catalog = result.catalog
         revision = UUID()
         defaults.set(result.choice.rawValue, forKey: "source")
@@ -218,6 +222,8 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         path.removeAll()
         ImagePipeline.shared.clear()
         catalog = nil
+        collectionScope = nil
+        revision = UUID()
         name = ""
         choice = nil
         defaults.removeObject(forKey: "source")

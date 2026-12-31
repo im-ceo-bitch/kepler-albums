@@ -50,7 +50,8 @@ enum FolderIndex {
         } else {
             saved = bookmark
         }
-        return FolderResult(snapshot: snapshot, name: root.lastPathComponent, bookmark: saved)
+        return FolderResult(snapshot: snapshot, name: root.lastPathComponent,
+                            scope: "folder:" + root.standardizedFileURL.path, bookmark: saved)
     }
 
     private static let keys: Set<URLResourceKey> = [

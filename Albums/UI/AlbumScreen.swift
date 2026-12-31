@@ -3,11 +3,14 @@ import UIKit
 
 struct AlbumScreen: View {
     let album: Album
+    @ObservedObject var personal: PersonalAlbums
+    var importSelection: (([MediaItem]) -> Void)? = nil
     @AppStorage("gridDensity") private var density = 3
     @State private var oldestFirst = false
 
     var body: some View {
         MediaGrid(items: album.items, density: $density, oldestFirst: oldestFirst)
+            .id(album.id.hasPrefix("source/personal/") ? personal.revision.uuidString : album.id)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -15,6 +18,9 @@ struct AlbumScreen: View {
                         Text(verbatim: album.title).font(.headline).lineLimit(1).truncationMode(.middle)
                         Text(verbatim: album.items.count.formatted()).font(.caption).foregroundStyle(.secondary)
                     }.accessibilityElement(children: .combine)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    OrganizeButton(album: album, personal: personal, importSelection: importSelection, oldestFirst: oldestFirst)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

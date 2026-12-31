@@ -2,9 +2,20 @@
 
 Native iOS photo and video gallery built with Swift.
 
+## Block 02 · Personal albums and import into Photos
+
+Open [Albums.xcodeproj](Albums.xcodeproj) in Xcode 26 or later and select the Albums scheme. The app targets iPhone on iOS 17 and later. Run `swift test` for the portable logic suite.
+
+- Select by tapping or swiping. Create and pin local albums for each source. Source suggestions depend on observed folder or album membership.
+- Review a folder or a selection before adding copies to Photos. Inspect skipped files, Live Photo pairs, duplicate candidates and available space. A separate confirmation starts the write. Source files remain in place.
+- Existing Photos matches require the same name and identical accessible original bytes. Renamed, hidden or inaccessible copies can be missed. iCloud Photos can sync new assets if enabled.
+- Use test media first. Device validation and the full Xcode test suite are pending.
+
+[Current guide and limitations](Documentation/Albums-02.md) · [Build and tests](Documentation/Build-and-QA.md)
+
 ## Block 01 · Native photo browser
 
-Open [Albums.xcodeproj](Albums.xcodeproj) in Xcode with the Albums scheme. This version browses a Photos library or a folder selected in Files. It does not import or delete originals. The app label is localized as Albums / Альбомы.
+The first version browses a Photos library or a folder selected in Files. It does not import or delete originals. The app label is localized as Albums / Альбомы.
 
 - [Features and limits](Documentation/Albums-01.md)
 - [Build and tests](Documentation/Build-and-QA.md)

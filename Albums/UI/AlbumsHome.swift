@@ -3,6 +3,9 @@ import Photos
 
 struct AlbumsHome: View {
     @ObservedObject var store: LibraryStore
+    @StateObject private var personal = PersonalAlbums()
+    @State private var personalRevision: UUID?
+    @State private var request: ImportSelection?
     @State private var sources = false
     @State private var pending: SourceSheet.Action?
     @State private var query = ""
@@ -17,6 +20,17 @@ struct AlbumsHome: View {
                     dashboard(catalog)
                         .navigationTitle(L("Albums", "Альбомы"))
                         .toolbar {
+                            if store.choice == .folder, let all = catalog.automatic.first(where: { $0.kind == .all }),
+                               !all.items.isEmpty {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button { request = ImportSelection(items: all.items) } label: {
+                                        Image(systemName: "square.and.arrow.down")
+                                    }
+                                    .accessibilityLabel(L("Import folder into Photos", "Импортировать папку в «Фото»"))
+                                    .accessibilityIdentifier("folder.import")
+                                    .disabled(store.busy)
+                                }
+                            }
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button { sources = true } label: { Image(systemName: "ellipsis") }
                                     .accessibilityLabel(L("Manage sources", "Управление источниками"))
@@ -28,12 +42,27 @@ struct AlbumsHome: View {
                 } else { Color(uiColor: .systemBackground) }
             }
             .navigationDestination(for: String.self) { id in
-                if let album = store.catalog?.album(id: id) {
-                    AlbumScreen(album: album).id(store.revision)
+                if let album = store.catalog?.album(id: id) ?? currentPersonal.first(where: { $0.id == id }) {
+                    AlbumScreen(album: album, personal: personal, importSelection: importAction)
+                        .id(store.revision)
                 }
             }
         }
         .tint(.primary)
+        .task(id: store.revision) {
+            let expected = store.revision
+            await personal.bind(store.catalog, scope: store.collectionScope)
+            if !Task.isCancelled && store.revision == expected {
+                personalRevision = expected
+                leaveMissingCollection()
+            }
+        }
+        .onChange(of: personal.revision) { _, _ in
+            if personal.ready { leaveMissingCollection() }
+        }
+        .sheet(item: $request) { selection in
+            ImportSheet(items: selection.items)
+        }
         .onChange(of: store.path) { _, path in
             if path.isEmpty { store.scheduleRefresh() }
         }
@@ -66,6 +95,21 @@ struct AlbumsHome: View {
         )) {
             Button(L("OK", "Хорошо")) { store.notice = nil }
         } message: { Text(store.notice ?? "") }
+    }
+
+    private var currentPersonal: [Album] {
+        personalRevision == store.revision ? personal.albums : []
+    }
+
+    private var importAction: (([MediaItem]) -> Void)? {
+        guard store.choice == .folder else { return nil }
+        return { items in request = ImportSelection(items: items) }
+    }
+
+    private func leaveMissingCollection() {
+        guard let id = store.path.last, id.hasPrefix("source/personal/"),
+              personal.album(id: id) == nil else { return }
+        store.path.removeAll()
     }
 
     private func runSelection() {
@@ -152,7 +196,7 @@ struct AlbumsHome: View {
     }
 
     private func dashboard(_ catalog: Catalog) -> some View {
-        let albums = catalog.automatic + catalog.named
+        let albums = catalog.automatic + catalog.named + currentPersonal
         let first = albums.filter { $0.kind == .all || store.pinned($0) || $0.kind == .favorites }
         let remaining = Set(first.map(\.id))
         let named = catalog.named.filter { !remaining.contains($0.id) }
@@ -183,13 +227,19 @@ struct AlbumsHome: View {
                     }.padding(.vertical, 40)
                 } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     tiles(first)
-                    albumSection(L("My Albums", "Мои альбомы"), named)
+                    albumSection(L("Personal albums", "Личные альбомы"),
+                                 currentPersonal.filter { !remaining.contains($0.id) })
+                    albumSection(store.choice == .folder ? L("Folders", "Папки") :
+                                 L("Albums in Photos", "Альбомы в «Фото»"), named)
                     albumSection(L("Media Types", "Типы медиафайлов"), types)
                 } else {
                     let results = albums.filter { $0.matches(query) }
                     if results.isEmpty {
                         ContentUnavailableView.search(text: query).padding(.vertical, 60)
                     } else { tiles(results) }
+                }
+                if let error = personal.loadError {
+                    Text(error).font(.footnote).foregroundStyle(.secondary).padding(.top, 20)
                 }
                 if catalog.readErrors > 0 || catalog.skippedFiles > 0 {
                     VStack(alignment: .leading, spacing: 4) {
