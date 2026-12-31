@@ -340,6 +340,46 @@ extension GalleryInterfaceTests {
         }
     }
 
+    @MainActor private func containsGrid(_ view: UIView, count: Int) -> Bool {
+        if let grid = view as? UICollectionView, grid.accessibilityIdentifier == "archive.grid",
+           grid.numberOfSections > 0, grid.numberOfItems(inSection: 0) == count,
+           !grid.visibleCells.isEmpty, grid.window != nil { return true }
+        for child in view.subviews where containsGrid(child, count: count) { return true }
+        return false
+    }
+
+    @MainActor func testAllItemsOpensFromDefaultAlbumsAndNavigatesToDay() async throws {
+        let photos = try fixture(count: 18)
+        let catalog = Catalog(SourceSnapshot(items: photos))
+        let store = LibraryStore(previewCatalog: catalog, title: "Fixture")
+        let host = UIHostingController(rootView: AlbumsHome(store: store))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            ImagePipeline.shared.clear()
+        }
+
+        let all = try XCTUnwrap(catalog.automatic.first { $0.kind == .all })
+        let timeline = TimelineIndex(items: photos, calendar: Calendar(identifier: .gregorian))
+        let day = try XCTUnwrap(timeline.days.first)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(store.path.isEmpty)
+        store.path = [all.id]
+        try await eventually("All Items from Albums") { self.containsGrid(host.view, count: photos.count) }
+        try await Task.sleep(for: .milliseconds(550))
+        store.path.append(day.id)
+        try await eventually("a single day within All Items") { self.containsGrid(host.view, count: day.range.count) }
+        try await Task.sleep(for: .milliseconds(550))
+        store.path.removeLast()
+        try await eventually("return to the full grid") { self.containsGrid(host.view, count: photos.count) }
+        XCTAssertEqual(store.path, [all.id])
+    }
+
     @MainActor func testInlineMoviePlaysAndReleasesWhenPaging() async throws {
         let photos = try fixture(count: 11)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
@@ -391,6 +431,20 @@ extension GalleryInterfaceTests {
         try await eventually("seek while paused") {
             abs(player.currentTime().seconds - Double(target)) < 0.12 && player.rate == 0
         }
+        // The visible page changes at halfway, but a cancelled drag must
+        // not rewind or resume a paused video.
+        viewer.scrollViewWillBeginDragging(viewer.pager)
+        viewer.pager.setContentOffset(CGPoint(x: viewer.pager.bounds.width * 0.63, y: 0), animated: false)
+        viewer.pager.layoutIfNeeded()
+        XCTAssertEqual(viewer.index, 1)
+        viewer.pager.setContentOffset(.zero, animated: false)
+        viewer.pager.layoutIfNeeded()
+        viewer.scrollViewDidEndDragging(viewer.pager, willDecelerate: false)
+        XCTAssertEqual(viewer.index, 0)
+        XCTAssertTrue(viewer.currentPage === page)
+        XCTAssertTrue(layer.player === player)
+        XCTAssertEqual(player.currentTime().seconds, Double(target), accuracy: 0.12)
+        XCTAssertEqual(player.rate, 0)
         mute.sendActions(for: .touchUpInside)
         try await eventually("unmute") { !player.isMuted }
         play.sendActions(for: .touchUpInside)

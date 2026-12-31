@@ -77,6 +77,7 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     private let transport = MovieControls()
     private var controls: [UIView] { [close, action, datePill, pagePill, favorite, trash, filmstrip, transport] }
     private var muted = true
+    private weak var moviePage: ViewerPage?
     private var playing = false
     private var resumeAfterDrag = false
     private var autoplay: Task<Void, Never>?
@@ -553,7 +554,7 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
 
     private func move(to target: Int) {
         guard items.indices.contains(target), !isClosing, !isChangingLibrary, !isPulling, !pager.isDragging, !pager.isDecelerating else { return }
-        stopPlayback()
+        pauseForDrag()
         pager.isScrollEnabled = true
         let animate = abs(target - index) == 1 && !UIAccessibility.isReduceMotionEnabled && !UIAccessibility.isVoiceOverRunning
         pager.setContentOffset(CGPoint(x: CGFloat(target) * viewport.width, y: 0), animated: animate)
@@ -640,10 +641,17 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         guard !sizing, viewport.width > 0, !items.isEmpty, !isClosing, !isChangingLibrary else { return }
         let nearest = Int((scrollView.contentOffset.x / viewport.width).rounded())
         guard items.indices.contains(nearest), nearest != index else { return }
-        stopPlayback()
+        // The nearest page is provisional. Keep the paused frame alive so a
+        // drag that crosses the midpoint and reverses retains its playhead.
+        if loadingVideo || playing { pauseForDrag() }
         movingForward = nearest > index
         index = nearest
         refreshLabels()
+        if let page = currentPage, page.hasMovie {
+            page.refreshMovieState()
+        } else {
+            transport.reset()
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settlePage() }
@@ -783,9 +791,11 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
 
     // MARK: Library changes
 
-    private var canChangeCurrentPage: Bool {
+    private var canChangeCurrentPage: Bool { pageIsSettled && !pager.isTracking }
+
+    private var pageIsSettled: Bool {
         isOnscreen && !isClosing && !isChangingLibrary && !isPulling && returnAnimator == nil &&
-            !sizing && presentedViewController == nil && !pager.isTracking && !pager.isDragging &&
+            !sizing && presentedViewController == nil && !pager.isDragging &&
             !pager.isDecelerating && !pager.isScrollAnimating && viewport.width > 0 &&
             abs(pager.contentOffset.x - CGFloat(index) * viewport.width) < 1 && items.indices.contains(index)
     }
@@ -922,18 +932,23 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     private func pauseForInterruption() {
         resumeAfterDrag = false
         cancelVideoRequest()
-        currentPage?.pauseMovie()
+        moviePage?.pauseMovie()
         currentPage?.stopLive()
     }
 
     private func pauseForDrag() {
         resumeAfterDrag = resumeAfterDrag || playing || loadingVideo
         cancelVideoRequest()
-        currentPage?.pauseMovie()
+        moviePage?.pauseMovie()
         currentPage?.stopLive()
     }
 
     private func resumeIfNeeded() {
+        if let page = moviePage, page !== currentPage {
+            page.stopMovie()
+            moviePage = nil
+            playing = false
+        }
         let resume = resumeAfterDrag
         resumeAfterDrag = false
         guard items.indices.contains(index), item.isVideo, !isClosing, isOnscreen,
@@ -952,7 +967,7 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         autoplay = Task { [weak self] in
             // Let a fast swipe pass by without allocating a decoder for each page.
             do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
-            guard let self, self.canChangeCurrentPage, self.item.id == expected,
+            guard let self, self.pageIsSettled, self.item.id == expected,
                   UIApplication.shared.applicationState == .active,
                   self.currentPage?.hasMovie == false, !self.loadingVideo else { return }
             self.playVideo(automatic: true)
@@ -982,7 +997,8 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         resumeAfterDrag = false
         playing = false
         cancelVideoRequest()
-        currentPage?.stopMovie()
+        moviePage?.stopMovie()
+        moviePage = nil
         currentPage?.stopLive()
         transport.reset()
     }
@@ -1051,13 +1067,14 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         videoRequest = nil
         fileLoad = nil
         transport.reset()
-        guard canChangeCurrentPage, item.isVideo, let page = currentPage, view.window != nil,
+        guard pageIsSettled, item.isVideo, let page = currentPage, view.window != nil,
               UIApplication.shared.applicationState == .active else { return }
         guard let playerItem else {
             if !automatic { unavailableMovie() }
             return
         }
         configureSound()
+        moviePage = page
         page.startMovie(playerItem, muted: muted)
     }
 

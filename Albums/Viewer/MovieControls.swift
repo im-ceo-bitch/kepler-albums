@@ -6,7 +6,11 @@ final class MovieControls: UIVisualEffectView {
     private let mute = UIButton(type: .system)
     private let slider = UISlider()
     private let elapsed = UILabel()
+    private var durationSeconds = 0.0
     private var trackingTime = false
+    private var targetTime: Double {
+        slider.value >= slider.maximumValue ? durationSeconds : Double(slider.value)
+    }
     private var playSymbol = ""
     private var lastSecond = -1
     var onToggle: (() -> Void)?
@@ -70,12 +74,12 @@ final class MovieControls: UIVisualEffectView {
     @objc private func changed() {
         showTime(Double(slider.value))
         // VoiceOver adjustments don't deliver a touch-up event.
-        onSeek?(Double(slider.value), !trackingTime)
+        onSeek?(targetTime, !trackingTime)
     }
     @objc private func ended() {
         guard trackingTime else { return }
         trackingTime = false
-        onSeek?(Double(slider.value), true)
+        onSeek?(targetTime, true)
     }
 
     func setMuted(_ muted: Bool) {
@@ -109,6 +113,7 @@ final class MovieControls: UIVisualEffectView {
                 (playing ? L("Pause", "Пауза") : L("Play", "Воспроизвести"))
         }
         guard !trackingTime else { return }
+        durationSeconds = duration
         slider.isEnabled = duration > 0
         let maximum = Float(duration > 0 ? duration : 1)
         if slider.maximumValue != maximum { slider.maximumValue = maximum }

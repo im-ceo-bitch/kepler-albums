@@ -523,6 +523,8 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         return estimated.isFinite && estimated > 0 ? estimated : 0
     }
 
+    func refreshMovieState() { reportMovie(movieGeneration) }
+
     private func reportMovie(_ token: Int) {
         guard movieGeneration == token, let movie, let source = movie.currentItem else { return }
         if source.status == .failed || movie.status == .failed {
@@ -534,8 +536,10 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         let duration = movieDuration
         let time = requestedTime ?? (reachedEnd ? duration : movie.currentTime().seconds)
         let seconds = time.isFinite ? max(0, duration > 0 ? min(time, duration) : time) : 0
-        let playing = intendsToPlay && requestedTime == nil
-        let waiting = playing && (!visible || source.status != .readyToPlay ||
+        // A seek can temporarily pause AVPlayer even if the user intends to
+        // continue. The transport must reflect what the next tap will do.
+        let playing = intendsToPlay
+        let waiting = playing && requestedTime == nil && (!visible || source.status != .readyToPlay ||
                                   movie.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         if waiting {
             if movieTimeout == nil {
@@ -573,7 +577,9 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         pendingSeek = nil
         seeking = true
         let token = movieGeneration
-        let time = CMTime(seconds: target.seconds, preferredTimescale: 600)
+        let endpoint = movie.currentItem?.duration ?? .invalid
+        let time = target.seconds >= movieDuration && endpoint.isNumeric
+            ? endpoint : CMTime(seconds: target.seconds, preferredTimescale: 600)
         let tolerance: CMTime = target.final ? .zero : CMTime(value: 1, timescale: 15)
         movie.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             DispatchQueue.main.async { [weak self] in
