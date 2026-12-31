@@ -3,6 +3,33 @@ import Photos
 import PhotosUI
 import AVFoundation
 
+/// A long iCloud movie can take much longer than a minute. Cancel only
+/// stalled requests and stop observing when the page releases the deadline.
+@MainActor
+final class PlaybackDeadline {
+    private var progress = -1.0
+    private let expire: () -> Void
+    private var task: Task<Void, Never>?
+
+    init(expire: @escaping () -> Void) {
+        self.expire = expire
+        update(0)
+    }
+
+    deinit { task?.cancel() }
+
+    func update(_ fraction: Double) {
+        guard fraction.isFinite, fraction > progress else { return }
+        progress = fraction
+        task?.cancel()
+        task = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.expire()
+        }
+    }
+}
+
 /// At most the visible pages own display-size images. A larger decode starts only for
 /// a zoomed photo. Item generations also cover callbacks already enqueued at reuse.
 final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoViewDelegate {
@@ -23,6 +50,7 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
     private var fitting = false
     private var liveView: PHLivePhotoView?
     private var liveRequest: PHImageRequestID?
+    private var liveTimeout: PlaybackDeadline?
     private var liveGeneration = 0
 
     private(set) var ready = false
@@ -161,8 +189,9 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         if !detail {
             message.isHidden = true
             // Avoid flashing the progress indicator when a memory hit is imminent.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                guard let self, current == self.generation, self.image.image == nil,
+            let delay = image.image == nil ? 0.18 : 0.55
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, current == self.generation, self.ticket != nil, !self.ready,
                       self.message.isHidden else { return }
                 self.spinner.startAnimating()
             }
@@ -191,8 +220,8 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
                 self.image.isAccessibilityElement = false
                 switch media.origin {
                 case .photos:
-                    self.errorLabel.text = L("Preview unavailable. Check access and download the original in Photos.",
-                                             "Нет превью. Проверьте доступ и загрузите оригинал в «Фото».")
+                    self.errorLabel.text = L("Check Photos access and your internet connection.",
+                                             "Проверьте доступ к «Фото» и подключение к интернету.")
                 case .file:
                     self.errorLabel.text = L("Preview unavailable. Check the file and its folder in Files.",
                                              "Нет превью. Проверьте файл и доступ к папке в «Файлах».")
@@ -342,15 +371,27 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         liveGeneration &+= 1
         let current = liveGeneration
         let options = PHLivePhotoRequestOptions()
-        options.isNetworkAccessAllowed = false
+        options.isNetworkAccessAllowed = true
         options.deliveryMode = .highQualityFormat
+        let deadline = PlaybackDeadline { [weak self] in
+            guard let self, self.liveGeneration == current, self.liveRequest != nil else { return }
+            self.stopLive()
+            self.onLiveUnavailable?()
+        }
+        liveTimeout = deadline
+        options.progressHandler = { [weak deadline] progress, _, _, _ in
+            DispatchQueue.main.async { deadline?.update(progress) }
+        }
         spinner.startAnimating()
         let side = min(2048, max(bounds.width, bounds.height) * max(1, traitCollection.displayScale))
         liveRequest = PHImageManager.default().requestLivePhoto(
             for: asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: options
-        ) { [weak self] live, _ in
+        ) { [weak self] live, info in
+            guard info?[PHImageResultIsDegradedKey] as? Bool != true,
+                  info?[PHLivePhotoInfoIsDegradedKey] as? Bool != true else { return }
             DispatchQueue.main.async {
-                guard let self, self.liveGeneration == current else { return }
+                guard let self, self.liveGeneration == current, self.liveRequest != nil else { return }
+                self.liveTimeout = nil
                 self.spinner.stopAnimating()
                 self.liveRequest = nil
                 guard let live else { self.onLiveUnavailable?(); return }
@@ -369,6 +410,7 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
 
     func stopLive() {
         liveGeneration &+= 1
+        liveTimeout = nil
         if let liveRequest {
             PHImageManager.default().cancelImageRequest(liveRequest)
             self.liveRequest = nil

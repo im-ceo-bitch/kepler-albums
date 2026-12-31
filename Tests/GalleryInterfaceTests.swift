@@ -1,3 +1,4 @@
+import Photos
 import UIKit
 import SwiftUI
 import XCTest
@@ -124,7 +125,7 @@ final class GalleryInterfaceTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    @MainActor func testNativeScreensWithAnIsolatedFolder() async throws {
+    @MainActor func testNativeScreensWithAnIsolatedCatalog() async throws {
         let items = try fixture(count: 280)
         let groups = [SourceAlbum(id: "sample-a", name: L("Tashkent", "Ташкент"), items: Array(items[4..<52])),
                       SourceAlbum(id: "sample-b", name: L("Samarkand", "Самарканд"), items: Array(items[2..<37]))]
@@ -159,8 +160,80 @@ final class GalleryInterfaceTests: XCTestCase {
             try screenshot.write(to: out.appendingPathComponent("\(tab).png"), options: .atomic)
         }
         XCTAssertEqual(store.catalog?.total, items.count)
-        XCTAssertEqual(store.choice, .folder)
+        XCTAssertNil(store.collectionScope)
         XCTAssertTrue(store.path.isEmpty)
+    }
+    #endif
+}
+
+extension GalleryInterfaceTests {
+    @MainActor func testViewerDeleteUsesOriginalThumbnailOffsetsAndHandlesEmptyState() throws {
+        let items = try fixture(count: 3)
+        var revealed = [Int]()
+        let viewer = MediaViewerController(items: items, initialIndex: 1) { revealed.append($0) }
+        viewer.loadViewIfNeeded()
+        viewer.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        viewer.view.layoutIfNeeded()
+        viewer.removeDeletedItem(id: items[0].id) // stale completion
+        XCTAssertEqual(viewer.pager.numberOfItems(inSection: 0), 3)
+        viewer.removeDeletedItem(id: items[1].id)
+        XCTAssertEqual(viewer.index, 1)
+        XCTAssertEqual(viewer.pager.numberOfItems(inSection: 0), 2)
+        XCTAssertEqual(revealed.last, 2)
+        viewer.removeDeletedItem(id: items[2].id)
+        XCTAssertEqual(viewer.index, 0)
+        XCTAssertEqual(viewer.pager.numberOfItems(inSection: 0), 1)
+        XCTAssertEqual(revealed.last, 0)
+        viewer.removeDeletedItem(id: items[0].id)
+        XCTAssertEqual(viewer.pager.numberOfItems(inSection: 0), 0)
+        XCTAssertEqual(viewer.index, 0)
+        XCTAssertFalse(viewer.accessibilityScroll(.next))
+    }
+
+    @MainActor func testGridReplacesDataToEmptyAndBackWithoutResettingTheController() throws {
+        let items = try fixture(count: 20)
+        let controller = GridController(items: items, columns: 3, reversed: false,
+                                        initialItemID: nil, onAnchor: nil, save: { _ in })
+        defer { controller.close() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 414, height: 896)
+        controller.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        controller.replaceItems([], revision: UUID())
+        XCTAssertEqual(grid.numberOfItems(inSection: 0), 0)
+        controller.replaceItems(Array(items.dropFirst()), revision: UUID())
+        XCTAssertEqual(grid.numberOfItems(inSection: 0), 19)
+    }
+
+    @MainActor func testMutationRejectsFileFixturesAndEmptyBatches() throws {
+        let files = try fixture(count: 1)
+        XCTAssertThrowsError(try PhotoMutations.identifiers([]))
+        XCTAssertThrowsError(try PhotoMutations.identifiers(files)) {
+            XCTAssertEqual($0 as? LibraryWriteError, .stale)
+        }
+    }
+
+    func testSystemCancellationIsDistinctFromFailedPhotoWrite() {
+        let code = PHPhotosError.Code.userCancelled.rawValue
+        XCTAssertTrue(PhotoMutations.cancelled(NSError(domain: PHPhotosErrorDomain, code: code)))
+        XCTAssertTrue(PhotoMutations.cancelled(CocoaError(.userCancelled)))
+        XCTAssertTrue(PhotoMutations.cancelled(CancellationError()))
+        XCTAssertFalse(PhotoMutations.cancelled(NSError(domain: "Other", code: code)))
+        XCTAssertFalse(PhotoMutations.cancelled(LibraryWriteError.permission))
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor func testPreviewCannotWriteToRealPhotosLibrary() async throws {
+        let items = try fixture(count: 1)
+        let store = LibraryStore(previewCatalog: Catalog(SourceSnapshot(items: items)), title: "Fixture")
+        do {
+            _ = try await store.deleteFromLibrary(items)
+            XCTFail("Expected preview writes to be rejected")
+        } catch {
+            XCTAssertEqual(error as? LibraryWriteError, .permission)
+        }
+        XCTAssertFalse(store.deleting)
+        XCTAssertFalse(store.writing)
+        XCTAssertEqual(store.catalog?.total, 1)
     }
     #endif
 }

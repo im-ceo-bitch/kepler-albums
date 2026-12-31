@@ -99,6 +99,10 @@ struct Cover: View {
             .onChange(of: (side * scale).rounded()) { _, target in
                 loader.start(item, pixels: target)
             }
+            .onChange(of: item.imageRevision) { _, _ in
+                loader.stop()
+                loader.start(item, pixels: (side * scale).rounded())
+            }
             .onDisappear { loader.stop() }
         }
         .aspectRatio(1, contentMode: .fit)

@@ -70,7 +70,7 @@ struct TimelineIndex: Sendable {
         if id == all.id { return all }
         guard let period = period(id: id) else { return nil }
         return Album(SourceAlbum(id: String(period.id.dropFirst("source/".count)),
-                                 name: period.title, items: Array(all.items[period.range])))
+                                 name: period.title, items: Array(all.items[period.range])), revision: revision)
     }
 
     func period(id: String?) -> Period? {

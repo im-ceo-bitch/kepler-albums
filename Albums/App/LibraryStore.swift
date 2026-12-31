@@ -3,267 +3,196 @@ import Photos
 import Combine
 import CryptoKit
 
-enum SourceChoice: String, Sendable {
-    case photos, folder
-}
-
-private enum LocalBookmark {
-    private static func location() throws -> URL {
-        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                               appropriateFor: nil, create: true)
-        return dir.appendingPathComponent("selected-folder.bookmark")
-    }
-    static func read() -> Data? { try? Data(contentsOf: location()) }
-    static func replace(_ data: Data?) throws {
-        var path = try location()
-        if let data {
-            try data.write(to: path, options: [.atomic, .completeFileProtection])
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try path.setResourceValues(values)
-        } else if FileManager.default.fileExists(atPath: path.path) {
-            try FileManager.default.removeItem(at: path)
-        }
-    }
-}
-
-private struct LoadedSource {
-    let scope: String
-    let choice: SourceChoice
-    let name: String
-    let bookmark: Data?
-    let catalog: Catalog
-}
-
 @MainActor
 final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published private(set) var catalog: Catalog?
-    @Published private(set) var choice: SourceChoice?
-    @Published private(set) var name = ""
-    @Published private(set) var hasBookmark = false
-    @Published private(set) var loading: SourceChoice?
+    @Published private(set) var busy = false
     @Published private(set) var scanned = 0
     @Published private(set) var revision = UUID()
+    @Published private(set) var sessionID = UUID()
     @Published private(set) var authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @Published private(set) var pins = Set(UserDefaults.standard.stringArray(forKey: "favoriteAlbums") ?? [])
+    @Published private(set) var deleting = false
+    @Published private(set) var writing = false
     @Published var path: [String] = []
     @Published var notice: String?
-    @Published var picker = false
 
-    var detailActive = false
-    private(set) var collectionScope: String?
-    private let defaults = UserDefaults.standard
-    private var task: Task<Void, Never>?
-    private var generation = 0
-    private var timer: Task<Void, Never>?
-    private var observing = false
-    private var needsPhotoUpdate = false
-    private var started = false
-    private var folderToken: Data?
-
-    var busy: Bool { loading != nil }
+    var viewerActive = false { didSet { if !viewerActive { scheduleRefresh() } } }
+    var selecting = false { didSet { if !selecting { scheduleRefresh() } } }
+    var collectionScope: String? { catalog == nil || preview ? nil : "photos" }
     var restricted: Bool { authorization == .denied || authorization == .restricted }
     var limited: Bool { authorization == .limited }
+    private var started = false
+    private var preview = false
+    private var observing = false
+    private var generation = 0
+    private var task: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    private var needsPhotoUpdate = false
+    private var checkLimitedAccess = false
+    private var deletedHere = Set<String>()
 
     func restore() {
         guard !started else { return }
         started = true
-        folderToken = LocalBookmark.read()
-        hasBookmark = folderToken != nil
-        let last = defaults.string(forKey: "source")
-        if last == SourceChoice.folder.rawValue, hasBookmark {
-            openFolder()
-        } else if last == SourceChoice.photos.rawValue, authorization == .authorized || limited {
-            openPhotos()
-        }
+        // Older builds remembered a Files bookmark. Never resolve that URL or
+        // require a source decision on upgrade, even when Photos access is off.
+        UserDefaults.standard.removeObject(forKey: "source")
+        openPhotos()
     }
 
-    func openPhotos() { start(.photos, url: nil) }
-    func openFolder(_ url: URL? = nil) { start(.folder, url: url) }
-
-    func refresh() {
-        if choice == .photos { openPhotos() }
-        if choice == .folder {
-            if hasBookmark { openFolder() } else { picker = true }
-        }
-    }
-
-    func cancel() {
-        generation += 1
+    private func cancelScan() {
+        generation &+= 1
+        timer?.cancel()
+        timer = nil
         task?.cancel()
         task = nil
-        loading = nil
+        busy = false
         scanned = 0
-        reconcileObserver()
-        if limited && choice == .photos { needsPhotoUpdate = true }
-        scheduleRefresh()
     }
 
-    private func reconcileObserver() {
-        observePhotos(choice == .photos)
-        if choice != .photos { needsPhotoUpdate = false }
-    }
-
-    func forgetFolder() {
-        if loading == .folder { cancel() }
-        if choice == .folder { reset() }
-        hasBookmark = false
-        folderToken = nil
-        do { try LocalBookmark.replace(nil) }
-        catch { notice = L("Could not remove the saved shortcut.", "Не удалось удалить ссылку на папку.") }
-    }
-
-    private func start(_ target: SourceChoice, url: URL?) {
-        cancel()
+    func openPhotos() {
+        guard !preview, !busy else { return }
         timer?.cancel()
+        timer = nil
+        generation &+= 1
         let current = generation
-        let token = folderToken
+        busy = true
         scanned = 0
-        loading = target
-        notice = nil
-
+        needsPhotoUpdate = false
+        checkLimitedAccess = false
         let progress: @Sendable (Int) -> Void = { [weak self] count in
+            guard count.isMultiple(of: 1024) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.generation == current, self.busy else { return }
+                guard let self, self.generation == current, self.busy, self.catalog == nil else { return }
                 self.scanned = count
             }
         }
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if current == generation {
-                    loading = nil
+                if generation == current {
+                    busy = false
                     task = nil
-                    reconcileObserver()
-                    if needsPhotoUpdate { scheduleRefresh() }
+                    scheduleRefresh()
                 }
             }
+            var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            if status == .notDetermined {
+                status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            }
+            guard generation == current, !Task.isCancelled else { return }
+            if authorization != status, catalog != nil { discardSession() }
+            authorization = status
+            guard status == .authorized || status == .limited else {
+                discardSession()
+                return
+            }
+            observe(true)
             do {
-                let result: LoadedSource
-                switch target {
-                case .photos:
-                    var auth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-                    if auth == .notDetermined {
-                        auth = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-                    }
-                    try Task.checkCancellation()
-                    authorization = auth
-                    guard auth == .authorized || auth == .limited else { throw SourceReadError.photosPermission }
-                    observePhotos(true)
-                    needsPhotoUpdate = false
-                    let snapshot = try await MediaSources.photos(progress: progress)
-                    let index = await Self.build(snapshot)
-                    try Task.checkCancellation()
-                    guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == auth else {
-                        throw SourceReadError.photosPermission
-                    }
-                    result = LoadedSource(scope: "photos", choice: .photos, name: L("Photos", "Фото"), bookmark: nil, catalog: index)
-                case .folder:
-                    let folder = try await MediaSources.folder(url: url, bookmark: token, progress: progress)
-                    let index = await Self.build(folder.snapshot)
-                    result = LoadedSource(scope: folder.scope, choice: .folder, name: folder.name, bookmark: folder.bookmark, catalog: index)
-                }
+                let source = try await MediaSources.photos(progress: progress)
+                let (next, delta) = await Self.build(source, previous: catalog)
                 try Task.checkCancellation()
-                guard current == generation else { return }
-                accept(result)
+                guard generation == current else { return }
+                guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == status else {
+                    reconcileAccess()
+                    return
+                }
+                guard !writing else { needsPhotoUpdate = true; return }
+                if let delta {
+                    // A removed photo could have been hidden or permission revoked.
+                    // Tear down stale navigation/viewer snapshots in that case only.
+                    let lostAccess = !delta.removed.isSubset(of: deletedHere)
+                    if (viewerActive || selecting) && !lostAccess {
+                        if delta.changed { needsPhotoUpdate = true }
+                        return
+                    }
+                    deletedHere.subtract(delta.removed)
+                    guard delta.changed else { return }
+                    if lostAccess {
+                        resetPresentation()
+                        ImagePipeline.shared.clear()
+                    } else {
+                        ImagePipeline.shared.invalidate(delta.removed.union(delta.edited))
+                    }
+                }
+                if let id = path.last, !id.hasPrefix("source/personal/"), next.album(id: id) == nil {
+                    path.removeAll()
+                }
+                catalog = next
+                revision = UUID()
             } catch is CancellationError {
                 return
             } catch {
                 guard current == generation, !Task.isCancelled else { return }
-                if target == .photos {
-                    authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-                    if choice == .photos { reset() }
-                    notice = restricted
-                        ? L("Access to Photos is disabled. You can still choose a folder.", "Доступ к «Фото» закрыт. Можно выбрать папку или изменить доступ в настройках.")
-                        : L("Photos changed while opening. Try again.", "Медиатека изменилась. Попробуйте ещё раз.")
+                if PHPhotoLibrary.authorizationStatus(for: .readWrite) != status {
+                    reconcileAccess()
                 } else {
-                    if choice == .folder && url == nil { reset() }
-                    notice = L("The folder is unavailable. Choose a local folder again.", "Нет доступа к папке. Выберите локальную папку ещё раз.")
+                    notice = L("Couldn’t open Photos. Try again.", "Не удалось открыть медиатеку. Повторите попытку.")
                 }
             }
         }
     }
 
-    private nonisolated static func build(_ snapshot: SourceSnapshot) async -> Catalog {
-        Catalog(snapshot)
+    private nonisolated static func build(_ snapshot: SourceSnapshot, previous: Catalog?) async -> (Catalog, CatalogDelta?) {
+        let next = Catalog(snapshot)
+        return (next, previous.map { CatalogDelta(from: $0, to: next, stamp: { $0.imageRevision }) })
     }
 
-    private func accept(_ result: LoadedSource) {
-        detailActive = false
-        let changedSource = choice != result.choice || result.choice == .folder
-        if changedSource { path.removeAll() }
-        observePhotos(result.choice == .photos)
-        if result.choice == .folder {
-            needsPhotoUpdate = false
-            folderToken = result.bookmark
-            hasBookmark = folderToken != nil
-            do { try LocalBookmark.replace(result.bookmark) }
-            catch {
-                try? LocalBookmark.replace(nil)
-                folderToken = nil
-                hasBookmark = false
-            }
-            if !hasBookmark {
-                notice = L("This folder must be selected again next time.", "При следующем запуске папку понадобится выбрать заново.")
-            }
-        }
-        if result.choice == .photos, let id = path.last, !id.hasPrefix("source/personal/"),
-           result.catalog.album(id: id) == nil {
-            path.removeAll()
-        }
-        ImagePipeline.shared.clear()
-        choice = result.choice
-        name = result.name
-        collectionScope = result.scope
-        catalog = result.catalog
-        revision = UUID()
-        defaults.set(result.choice.rawValue, forKey: "source")
-    }
-
-    private func reset() {
-        detailActive = false
+    private func resetPresentation() {
+        checkLimitedAccess = false
+        viewerActive = false
+        selecting = false
         path.removeAll()
+        sessionID = UUID()
+    }
+
+    private func discardSession() {
+        observe(false)
+        resetPresentation()
+        deletedHere.removeAll()
         ImagePipeline.shared.clear()
         catalog = nil
-        collectionScope = nil
         revision = UUID()
-        name = ""
-        choice = nil
-        defaults.removeObject(forKey: "source")
-        observePhotos(false)
-        needsPhotoUpdate = false
     }
 
-    // A pinned folder's path or an album's private title must not appear in preferences.
     private func pinKey(_ id: String) -> String {
         Data(SHA256.hash(data: Data(id.utf8))).base64EncodedString()
     }
 
     func pinned(_ album: Album) -> Bool { pins.contains(pinKey(album.id)) }
+
     func togglePin(_ album: Album) {
         let key = pinKey(album.id)
         if !pins.insert(key).inserted { pins.remove(key) }
-        defaults.set(Array(pins), forKey: "favoriteAlbums")
+        UserDefaults.standard.set(Array(pins), forKey: "favoriteAlbums")
     }
 
     func becameActive() {
-        let last = authorization
-        authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard started else { return }
-        if choice == .photos {
-            if restricted || authorization == .notDetermined {
-                if loading != .folder { cancel() }
-                reset()
-            } else if last != authorization {
-                reset()
-                if loading != .folder { openPhotos() }
-            } else if needsPhotoUpdate { scheduleRefresh() }
-        } else if choice == nil, last != authorization, !busy, authorization == .authorized || limited {
+        guard started, !preview else { return }
+        // The initial system prompt itself produces an activation callback.
+        if busy && authorization == .notDetermined { return }
+        reconcileAccess()
+    }
+
+    private func reconcileAccess() {
+        let next = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if authorization != next {
+            cancelScan()
+            authorization = next
+            discardSession()
+            if next == .authorized || next == .limited { openPhotos() }
+        } else if limited || needsPhotoUpdate {
+            // A limited selection can shrink without changing PHAuthorizationStatus.
+            needsPhotoUpdate = true
+            checkLimitedAccess = limited
+            scheduleRefresh()
+        } else if catalog == nil && next == .authorized && !busy {
             openPhotos()
         }
     }
 
-    private func observePhotos(_ enabled: Bool) {
+    private func observe(_ enabled: Bool) {
         guard observing != enabled else { return }
         observing = enabled
         if enabled { PHPhotoLibrary.shared().register(self) }
@@ -272,36 +201,70 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor [weak self] in
-            guard let self, self.choice == .photos || self.loading == .photos else { return }
+            guard let self, self.observing else { return }
             self.needsPhotoUpdate = true
+            self.checkLimitedAccess = self.limited
             self.scheduleRefresh()
         }
     }
 
     func scheduleRefresh() {
-        guard needsPhotoUpdate, !busy, choice == .photos else { return }
-        // Do not interrupt playback for an unrelated new photo. A limited-library
-        // change can be a revocation, so update that case even inside an album.
-        guard (path.isEmpty && !detailActive) || limited else { return }
-        timer?.cancel()
+        guard needsPhotoUpdate, !busy, !writing, observing, timer == nil else { return }
+        guard (!viewerActive && !selecting) || checkLimitedAccess else { return }
         timer = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            guard let self, !busy, choice == .photos, needsPhotoUpdate,
-                  (path.isEmpty && !detailActive) || limited else { return }
-            openPhotos()
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            guard let self else { return }
+            self.timer = nil
+            guard self.needsPhotoUpdate, !self.busy, !self.writing, self.observing,
+                  (!self.viewerActive && !self.selecting) || self.checkLimitedAccess else { return }
+            self.openPhotos()
+        }
+    }
+
+    func deleteFromLibrary(_ items: [MediaItem]) async throws -> Bool {
+        try await edit(.delete, items: items)
+    }
+
+    func setFavorite(_ value: Bool, for items: [MediaItem]) async throws -> Bool {
+        try await edit(.favorite(value), items: items)
+    }
+
+    private func edit(_ action: PhotoMutations.Action, items: [MediaItem]) async throws -> Bool {
+        guard !writing else { throw LibraryWriteError.busy }
+        guard !preview, catalog != nil, observing else { throw LibraryWriteError.permission }
+        let session = sessionID
+        writing = true
+        if case .delete = action { deleting = true }
+        if busy { cancelScan(); needsPhotoUpdate = true }
+        defer {
+            writing = false
+            deleting = false
+            scheduleRefresh()
+        }
+        do {
+            let success = try await PhotoMutations.perform(action, items: items)
+            guard success, session == sessionID else { return false }
+            if case .delete = action {
+                let removed = Set(items.map(\.id))
+                deletedHere.formUnion(removed)
+                ImagePipeline.shared.invalidate(removed)
+            }
+            needsPhotoUpdate = true
+            return true
+        } catch {
+            needsPhotoUpdate = true
+            throw error
         }
     }
 }
 
 #if DEBUG && targetEnvironment(simulator)
 extension LibraryStore {
-    /// An isolated in-memory source for simulator tests. No saved bookmark,
-    /// last source, PhotoKit observer or personal collection gets installed.
     convenience init(previewCatalog: Catalog, title: String) {
         self.init()
         started = true
-        choice = .folder
-        name = title
+        preview = true
+        authorization = .authorized
         catalog = previewCatalog
     }
 }

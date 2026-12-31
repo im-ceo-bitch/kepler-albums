@@ -38,19 +38,22 @@ enum CollectionKind: String, CaseIterable, Sendable {
 }
 
 struct Album: Identifiable, Sendable {
+    let revision: UUID
     let id: String
     let title: String
     let kind: CollectionKind?
     let items: [MediaItem]
 
     init(_ kind: CollectionKind, _ items: [MediaItem]) {
+        revision = UUID()
         self.id = "automatic/" + kind.rawValue
         self.kind = kind
         self.title = kind.name
         self.items = items
     }
 
-    init(_ source: SourceAlbum) {
+    init(_ source: SourceAlbum, revision: UUID = UUID()) {
+        self.revision = revision
         id = "source/" + source.id
         title = source.name
         kind = nil
@@ -93,7 +96,7 @@ struct Catalog: Sendable {
         var unique = Set<String>()
         named = source.albums.filter {
             !$0.items.isEmpty && unique.insert($0.id).inserted
-        }.map(Album.init).sorted { lhs, rhs in
+        }.map { Album($0) }.sorted { lhs, rhs in
             let result = lhs.title.localizedStandardCompare(rhs.title)
             return result == .orderedSame ? lhs.id < rhs.id : result == .orderedAscending
         }
@@ -119,5 +122,35 @@ enum GridMath {
         let row = max(0, index) / max(1, columns)
         let y = (Double(row) + min(max(0, fraction), 1)) * stride - screenY
         return max(minimum, min(maximum, y))
+    }
+}
+
+/// Compare PhotoKit snapshots off the main thread. Item equality alone is
+/// intentionally ID-based and cannot detect a change to the favorite flag.
+struct CatalogDelta: Sendable {
+    let removed: Set<String>
+    let edited: Set<String>
+    let changed: Bool
+
+    init(from old: Catalog, to new: Catalog, stamp: (MediaItem) -> UInt64) {
+        let before = old.automatic.first?.items ?? []
+        let after = new.automatic.first?.items ?? []
+        var previous = [String: MediaItem](minimumCapacity: before.count)
+        for item in before { previous[item.id] = item }
+        var edited = Set<String>()
+        var different = before != after
+        for item in after {
+            guard let prior = previous.removeValue(forKey: item.id) else { continue }
+            if stamp(item) != stamp(prior) { edited.insert(item.id) }
+            if prior.isFavorite != item.isFavorite || prior.isScreenshot != item.isScreenshot ||
+                prior.isLivePhoto != item.isLivePhoto || prior.isVideo != item.isVideo ||
+                prior.isPortrait != item.isPortrait || prior.isScreenRecording != item.isScreenRecording ||
+                prior.date != item.date || prior.duration != item.duration { different = true }
+        }
+        self.removed = Set(previous.keys)
+        self.edited = edited
+        self.changed = different || !edited.isEmpty || !old.named.elementsEqual(new.named) {
+            $0.id == $1.id && $0.title == $1.title && $0.items == $1.items
+        }
     }
 }

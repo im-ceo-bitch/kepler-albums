@@ -104,6 +104,7 @@ private enum PhotoIndex {
         guard status == .authorized || status == .limited else { throw SourceReadError.photosPermission }
 
         let options = PHFetchOptions()
+        options.includeAssetSourceTypes = [.typeUserLibrary, .typeiTunesSynced, .typeCloudShared]
         options.includeHiddenAssets = false
         options.includeAllBurstAssets = true
         options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",

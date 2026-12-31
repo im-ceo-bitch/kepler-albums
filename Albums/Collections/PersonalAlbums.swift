@@ -108,20 +108,24 @@ final class PersonalAlbums: ObservableObject {
 
     private var snapshot: PersonalSnapshot?
     private var binding = UUID()
+    private var sessionID: UUID?
 
     var allItems: [MediaItem] { snapshot?.ordered ?? [] }
 
     func album(id: String) -> Album? { albums.first { $0.id == id } }
 
-    func bind(_ catalog: Catalog?, scope: String?) async {
+    func bind(_ catalog: Catalog?, scope: String?, session: UUID) async {
         let token = UUID()
         binding = token
         ready = false
         saving = false
         loadError = nil
-        albums = []
+        if sessionID != session || scope == nil || catalog == nil {
+            albums = []
+            revision = UUID()
+        }
+        sessionID = session
         snapshot = nil
-        revision = UUID()
         guard let catalog, let scope, !scope.isEmpty else { return }
         do {
             let loaded = try await PersonalArchive.shared.load(catalog, scope: scope)
@@ -129,10 +133,13 @@ final class PersonalAlbums: ObservableObject {
             snapshot = loaded
             albums = loaded.albums
             ready = true
+            revision = UUID()
         } catch {
             guard binding == token, !Task.isCancelled else { return }
-            loadError = L("Local albums couldn’t be opened. Unlock your phone and refresh the source.",
-                          "Не удалось открыть личные альбомы. Разблокируйте телефон и обновите источник.")
+            albums = []
+            revision = UUID()
+            loadError = L("Unlock your iPhone and reopen Albums to access personal albums.",
+                          "Чтобы открыть личные альбомы, разблокируйте iPhone и снова откройте Albums.")
         }
     }
 

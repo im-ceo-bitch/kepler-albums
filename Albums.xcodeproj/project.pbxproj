@@ -14,9 +14,9 @@
 			isa = PBXBuildFile;
 			fileRef = 68B26E49D68F4A437B7C934B /* LibraryStore.swift */;
 		};
-		060124D36C8654C003238C38 /* ViewingHistory.swift in Sources */ = {
+		060124D36C8654C003238C38 /* PhotoMutations.swift in Sources */ = {
 			isa = PBXBuildFile;
-			fileRef = CF445FD0275EF4E6CDACD16F /* ViewingHistory.swift */;
+			fileRef = CF445FD0275EF4E6CDACD16F /* PhotoMutations.swift */;
 		};
 		48B8B2B5AB5D97EC0E61859C /* AlbumsLiveIcon.swift in Sources */ = {
 			isa = PBXBuildFile;
@@ -162,9 +162,9 @@
 			isa = PBXBuildFile;
 			fileRef = 1058D9612E23811A3D3C041C /* MemoriesScreen.swift */;
 		};
-		5A579291315322EF7CA4B669 /* SourcePicker.swift in Sources */ = {
+		5A579291315322EF7CA4B669 /* LibraryAccess.swift in Sources */ = {
 			isa = PBXBuildFile;
-			fileRef = 13F625B302ACF1055971DFC7 /* SourcePicker.swift */;
+			fileRef = 13F625B302ACF1055971DFC7 /* LibraryAccess.swift */;
 		};
 		0E49FB292C85BDF3080BEB0B /* TimelineScreen.swift in Sources */ = {
 			isa = PBXBuildFile;
@@ -287,10 +287,10 @@
 			path = "Albums/App/LibraryStore.swift";
 			sourceTree = SOURCE_ROOT;
 		};
-		CF445FD0275EF4E6CDACD16F /* ViewingHistory.swift */ = {
+		CF445FD0275EF4E6CDACD16F /* PhotoMutations.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
-			path = "Albums/App/ViewingHistory.swift";
+			path = "Albums/App/PhotoMutations.swift";
 			sourceTree = SOURCE_ROOT;
 		};
 		FA5744676FC9B209DB7144D7 /* Catalog.swift */ = {
@@ -395,10 +395,10 @@
 			path = "Albums/UI/MemoriesScreen.swift";
 			sourceTree = SOURCE_ROOT;
 		};
-		13F625B302ACF1055971DFC7 /* SourcePicker.swift */ = {
+		13F625B302ACF1055971DFC7 /* LibraryAccess.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
-			path = "Albums/UI/SourcePicker.swift";
+			path = "Albums/UI/LibraryAccess.swift";
 			sourceTree = SOURCE_ROOT;
 		};
 		8E0F49FA9FAD713835B07AE1 /* TimelineScreen.swift */ = {
@@ -710,7 +710,7 @@
 			children = (
 				BBAB1B0BD75848D8B97DFF6F /* AlbumsApp.swift */,
 				68B26E49D68F4A437B7C934B /* LibraryStore.swift */,
-				CF445FD0275EF4E6CDACD16F /* ViewingHistory.swift */,
+				CF445FD0275EF4E6CDACD16F /* PhotoMutations.swift */,
 			);
 			name = App;
 			sourceTree = "<group>";
@@ -756,7 +756,7 @@
 				51228F5FE014DD4E8A4605BB /* LavenderMotion.swift */,
 				E94DF9A43658885D5236F9DC /* MediaCell.swift */,
 				1058D9612E23811A3D3C041C /* MemoriesScreen.swift */,
-				13F625B302ACF1055971DFC7 /* SourcePicker.swift */,
+				13F625B302ACF1055971DFC7 /* LibraryAccess.swift */,
 				8E0F49FA9FAD713835B07AE1 /* TimelineScreen.swift */,
 			);
 			name = UI;
@@ -1063,7 +1063,7 @@
 			files = (
 				E88C10C1F7762C6CEEB61A12 /* AlbumsApp.swift in Sources */,
 				44C6633D09ECAFC9BAF26D90 /* LibraryStore.swift in Sources */,
-				060124D36C8654C003238C38 /* ViewingHistory.swift in Sources */,
+				060124D36C8654C003238C38 /* PhotoMutations.swift in Sources */,
 				48B8B2B5AB5D97EC0E61859C /* AlbumsLiveIcon.swift in Sources */,
 				3AB51DDEC6644E4CB3D8A6E4 /* FlowerMotion.swift in Sources */,
 				C6DB89C9E9B2D0F4F10A061D /* CollectionBook.swift in Sources */,
@@ -1100,7 +1100,7 @@
 				CF89CD2BA1CF64FE859206C1 /* LavenderMotion.swift in Sources */,
 				07CCC18B32719796A7C22773 /* MediaCell.swift in Sources */,
 				96AAE76CA2310305337B42C7 /* MemoriesScreen.swift in Sources */,
-				5A579291315322EF7CA4B669 /* SourcePicker.swift in Sources */,
+				5A579291315322EF7CA4B669 /* LibraryAccess.swift in Sources */,
 				0E49FB292C85BDF3080BEB0B /* TimelineScreen.swift in Sources */,
 				FA5E888697BDC28B163C163D /* MediaViewerController.swift in Sources */,
 				8F8357334209134337C30596 /* ViewerMotion.swift in Sources */,

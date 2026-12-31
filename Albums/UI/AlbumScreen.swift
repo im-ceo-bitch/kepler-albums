@@ -4,13 +4,17 @@ import UIKit
 struct AlbumScreen: View {
     let album: Album
     @ObservedObject var personal: PersonalAlbums
-    var importSelection: (([MediaItem]) -> Void)? = nil
     @AppStorage("gridDensity") private var density = 3
     @State private var oldestFirst = false
 
     var body: some View {
-        MediaGrid(items: album.items, density: $density, oldestFirst: oldestFirst)
-            .id(album.id.hasPrefix("source/personal/") ? personal.revision.uuidString : album.id)
+        MediaGrid(items: album.items, density: $density, oldestFirst: oldestFirst, revision: album.revision)
+            .id(album.id)
+            .overlay {
+                if album.items.isEmpty {
+                    ContentUnavailableView(L("Empty album", "Пустой альбом"), systemImage: "rectangle.stack")
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -20,7 +24,7 @@ struct AlbumScreen: View {
                     }.accessibilityElement(children: .combine)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    OrganizeButton(album: album, personal: personal, importSelection: importSelection, oldestFirst: oldestFirst)
+                    OrganizeButton(album: album, personal: personal, oldestFirst: oldestFirst)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -49,20 +53,26 @@ struct MediaGrid: UIViewControllerRepresentable {
     let items: [MediaItem]
     @Binding var density: Int
     let oldestFirst: Bool
+    var revision: UUID? = nil
+    @EnvironmentObject private var store: LibraryStore
     var initialItemID: String? = nil
     var onAnchor: ((String) -> Void)? = nil
     var onViewing: ((Bool) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> GridController {
         let binding = $density
-        return GridController(items: items, columns: density, reversed: oldestFirst,
-                              initialItemID: initialItemID, onAnchor: onAnchor) {
+        let controller = GridController(items: items, columns: density, reversed: oldestFirst,
+                                        initialItemID: initialItemID, onAnchor: onAnchor) {
             binding.wrappedValue = $0
         }
+        controller.library = store
+        controller.revision = revision
+        return controller
     }
     func updateUIViewController(_ controller: GridController, context: Context) {
         controller.onAnchor = onAnchor
         controller.onViewing = onViewing
+        controller.replaceItems(items, revision: revision)
         controller.update(columns: density, reversed: oldestFirst)
     }
     static func dismantleUIViewController(_ controller: GridController, coordinator: Void) {
@@ -131,6 +141,12 @@ final class GridController: UIViewController, UICollectionViewDelegate,
     private let saveDensity: (Int) -> Void
     var onAnchor: ((String) -> Void)?
     var onViewing: ((Bool) -> Void)?
+    weak var library: LibraryStore?
+    fileprivate var revision: UUID?
+    private weak var activeViewer: MediaViewerController?
+    private var viewing = false
+    private var deferredItems: [MediaItem]?
+    private var deletedIDs = Set<String>()
     private var pendingAnchor: String?
     private var reversed: Bool
     private var warm = Set<IndexPath>()
@@ -231,8 +247,45 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         }
     }
 
+    /// SwiftUI reuses this controller when Photos changes an existing album.
+    /// Keep the original offsets while a transition is using its thumbnails.
+    func replaceItems(_ snapshot: [MediaItem], revision: UUID?) {
+        guard self.revision != revision else { return }
+        self.revision = revision
+        let ordered = reversed ? Array(snapshot.reversed()) : snapshot
+        if viewing {
+            deferredItems = ordered
+        } else {
+            install(ordered)
+        }
+    }
+
+    private func install(_ updated: [MediaItem]) {
+        pinch = nil
+        guard isViewLoaded else { items = updated; return }
+        stopWarming()
+        hideBadge()
+        let top = max(0, grid.contentOffset.y) / max(1, layout.pitch)
+        let first = Int(top) * layout.columns
+        // Stay at the top for newly captured photos. Further down, preserve the
+        // visible item and sub-row offset rather than an obsolete numeric index.
+        var target = min(first, max(0, updated.count - 1))
+        if first > 0, items.indices.contains(first) {
+            let id = items[first].id
+            target = updated.firstIndex { $0.id == id } ?? target
+        }
+        UIView.performWithoutAnimation {
+            items = updated
+            grid.reloadData()
+            layout.invalidateLayout()
+            grid.layoutIfNeeded()
+            reposition(index: target, fraction: top - floor(top), screenY: 0)
+        }
+    }
+
     func update(columns: Int, reversed: Bool) {
         if self.reversed != reversed {
+            pinch = nil
             if isViewLoaded { stopWarming() }
             self.reversed = reversed
             items.reverse()
@@ -350,7 +403,9 @@ final class GridController: UIViewController, UICollectionViewDelegate,
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt path: IndexPath) {
         grid.deselectItem(at: path, animated: false)
-        guard presentedViewController == nil, items.indices.contains(path.item) else { return }
+        guard !viewing, !isBeingDismissed, view.window != nil, presentedViewController == nil,
+              library?.viewerActive != true, library?.deleting != true,
+              items.indices.contains(path.item) else { return }
         hideBadge()
         stopWarming()
         let viewer = MediaViewerController(items: items, initialIndex: path.item) { [weak self] index in
@@ -360,11 +415,40 @@ final class GridController: UIViewController, UICollectionViewDelegate,
             let path = IndexPath(item: index, section: 0)
             return (self?.grid.cellForItem(at: path) as? MediaCell)?.photo
         }
-        let changed = onViewing
-        viewer.onDismissed = { changed?(false) }
-        changed?(true)
-        onAnchor?(items[path.item].id)
+        if let store = library {
+            viewer.onDelete = { [weak store, weak self] item in
+                guard let store, try await store.deleteFromLibrary([item]) else { return false }
+                self?.deletedIDs.insert(item.id)
+                return true
+            }
+            viewer.onSetFavorite = { [weak store] value, item in
+                try await store?.setFavorite(value, for: [item]) ?? false
+            }
+        }
+        viewer.onDismissed = { [weak self] in self?.finishViewing() }
         present(viewer, animated: true)
+        guard viewer.presentingViewController != nil else { return }
+        activeViewer = viewer
+        viewing = true
+        library?.viewerActive = true
+        onViewing?(true)
+        onAnchor?(items[path.item].id)
+    }
+
+    private func finishViewing() {
+        guard viewing else { return }
+        viewing = false
+        activeViewer = nil
+        if !deletedIDs.isEmpty {
+            // Don't briefly show removed assets while PhotoKit rebuilds the catalog.
+            install((deferredItems ?? items).filter { !deletedIDs.contains($0.id) })
+            deletedIDs.removeAll()
+        } else if let deferredItems {
+            install(deferredItems)
+        }
+        deferredItems = nil
+        library?.viewerActive = false
+        onViewing?(false)
     }
 
     private func reveal(_ index: Int) {
@@ -407,7 +491,15 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         guard isViewLoaded else { return }
         badgeTask?.cancel()
         stopWarming()
-        if presentedViewController is MediaViewerController { dismiss(animated: false) }
+        if viewing {
+            activeViewer?.onDismissed = nil
+            activeViewer?.closeForLibraryChange()
+            activeViewer = nil
+            viewing = false
+            library?.viewerActive = false
+            let changed = onViewing
+            Task { @MainActor in changed?(false) }
+        }
         for case let cell as MediaCell in grid.visibleCells { cell.reset() }
     }
 

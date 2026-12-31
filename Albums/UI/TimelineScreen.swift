@@ -4,9 +4,7 @@ import SwiftUI
 /// carries the reading position across changes in scale, even in a long archive.
 struct TimelineScreen: View {
     let index: TimelineIndex
-    let isFolder: Bool
     @ObservedObject var personal: PersonalAlbums
-    var importSelection: (([MediaItem]) -> Void)?
     var openPeriod: ((String) -> Void)? = nil
 
     var onModal: ((Bool) -> Void)? = nil
@@ -30,8 +28,7 @@ struct TimelineScreen: View {
                     controls
                     if scale == .all {
                         MediaGrid(items: index.all.items, density: $density, oldestFirst: false,
-                                  initialItemID: positions[.all], onAnchor: rememberGridAnchor, onViewing: onModal)
-                            .id(index.revision)
+                                  revision: index.revision, initialItemID: positions[.all], onAnchor: rememberGridAnchor, onViewing: onModal)
                             .ignoresSafeArea(.container, edges: .bottom)
                     } else {
                         periods(scale).id(scale)
@@ -55,7 +52,7 @@ struct TimelineScreen: View {
                 }
                 if scale == .all {
                     ToolbarItem(placement: .topBarTrailing) {
-                        OrganizeButton(album: index.all, personal: personal, importSelection: importSelection, onSelecting: onModal)
+                        OrganizeButton(album: index.all, personal: personal, onSelecting: onModal)
                     }
                 }
             }
@@ -75,11 +72,6 @@ struct TimelineScreen: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             } else {
                 scalePicker.pickerStyle(.segmented)
-            }
-            if isFolder {
-                Text(L("Grouped by file date", "По дате файла"))
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, Style.page)
