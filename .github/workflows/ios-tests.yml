@@ -9,6 +9,8 @@ on:
       - 'Configuration/**'
       - 'Tests/**'
       - '.github/workflows/ios-tests.yml'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
