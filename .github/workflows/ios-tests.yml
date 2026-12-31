@@ -1,0 +1,51 @@
+name: Albums iOS checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Albums/**'
+      - 'Albums.xcodeproj/**'
+      - 'Configuration/**'
+      - 'Tests/**'
+      - '.github/workflows/ios-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select an installed iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          for runtime in sorted(runtimes, reverse=True):
+              if ".iOS-" not in runtime or int(runtime.split(".iOS-")[-1].split("-")[0]) < 26:
+                  continue
+              for device in runtimes[runtime]:
+                  if device["name"].startswith("iPhone"):
+                      print("SIMULATOR_UDID=" + device["udid"])
+                      sys.exit(0)
+          sys.exit("An iOS 26 or later iPhone simulator is required")
+          ' >> "$GITHUB_ENV"
+      - name: Run tests using synthetic media
+        run: |
+          xcodebuild -quiet -project Albums.xcodeproj -scheme Albums \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -configuration Debug -parallel-testing-enabled NO test
+      - name: Build Release without signing
+        run: |
+          xcodebuild -quiet -project Albums.xcodeproj -scheme Albums \
+            -destination 'generic/platform=iOS' -configuration Release \
+            CODE_SIGNING_ALLOWED=NO build
