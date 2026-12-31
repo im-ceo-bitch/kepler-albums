@@ -109,14 +109,14 @@ final class FolderIndexTests: XCTestCase {
         let date = Date(timeIntervalSince1970: 1_600_000_000)
         try write("single.png", in: root, date: date)
         var lease: NSObject? = NSObject()
-        weak var retained = lease
+        let retained = { [weak lease] in lease }
         var item = try read(root, lease: XCTUnwrap(lease)).items.first
         lease = nil
-        XCTAssertNotNil(retained)
-        XCTAssertTrue(item?.accessLease === retained)
+        XCTAssertNotNil(retained())
+        XCTAssertTrue(item?.accessLease === retained())
         let previous = try XCTUnwrap(item?.id)
         item = nil
-        XCTAssertNil(retained)
+        XCTAssertNil(retained())
 
         try write("single.png", in: root, date: date.addingTimeInterval(60))
         let current = try XCTUnwrap(read(root).items.first?.id)

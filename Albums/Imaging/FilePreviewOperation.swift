@@ -99,21 +99,13 @@ final class FilePreviewOperation: Operation, @unchecked Sendable {
         let edge = max(size.width, size.height)
         let posterSize = mode == .thumbnail
             ? CGSize(width: min(1280, edge * 2), height: min(1280, edge * 2)) : size
-        let frame = PosterFrame()
+        let frame = PosterFrame(url: location, size: posterSize)
         let task = Task.detached(priority: .userInitiated) { [item] in
             defer { withExtendedLifetime(item.accessLease) { _ = frame.ready.signal() } }
-            guard !Task.isCancelled else { return }
-            let asset = AVURLAsset(url: location, options: [
-                AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
-            ])
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = posterSize
             await withTaskCancellationHandler {
-                guard !Task.isCancelled else { return }
-                if let result = try? await generator.image(at: .zero) { frame.bitmap = result.image }
+                await frame.generate()
             } onCancel: {
-                generator.cancelAllCGImageGeneration()
+                frame.cancel()
             }
         }
         lock.lock()
@@ -133,9 +125,32 @@ final class FilePreviewOperation: Operation, @unchecked Sendable {
         return frame.bitmap
     }
 
-    /// Single write precedes signal. The worker reads only after a successful wait.
+    /// One generator per request. The worker finishes configuration before
+    /// publishing this object. Cancellation is the sole concurrent operation,
+    /// and the bitmap is read only after the semaphore reports completion.
     private final class PosterFrame: @unchecked Sendable {
         let ready = DispatchSemaphore(value: 0)
-        var bitmap: CGImage?
+        private let generator: AVAssetImageGenerator
+        private(set) var bitmap: CGImage?
+
+        init(url: URL, size: CGSize) {
+            let asset = AVURLAsset(url: url, options: [
+                AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
+            ])
+            generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = size
+        }
+
+        func generate() async {
+            guard !Task.isCancelled else { return }
+            if let result = try? await generator.image(at: .zero), !Task.isCancelled {
+                bitmap = result.image
+            }
+        }
+
+        func cancel() {
+            generator.cancelAllCGImageGeneration()
+        }
     }
 }

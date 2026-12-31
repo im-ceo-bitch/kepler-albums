@@ -19,7 +19,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Select an installed iPhone simulator
@@ -43,7 +43,19 @@ jobs:
         run: |
           xcodebuild -quiet -project Albums.xcodeproj -scheme Albums \
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -resultBundlePath "$RUNNER_TEMP/Albums.xcresult" \
             -configuration Debug -parallel-testing-enabled NO test
+      - name: Verify the executed test count
+        run: |
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Albums.xcresult" > "$RUNNER_TEMP/summary.json"
+          python3 - "$RUNNER_TEMP/summary.json" <<'PYTHON'
+          import json, sys
+          with open(sys.argv[1]) as file:
+              results = json.load(file)
+          print({key: results.get(key) for key in ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests")})
+          if results["passedTests"] < 84 or results["failedTests"] or results["skippedTests"]:
+              sys.exit("The full Albums test suite must run and pass")
+          PYTHON
       - name: Build Release without signing
         run: |
           xcodebuild -quiet -project Albums.xcodeproj -scheme Albums \
