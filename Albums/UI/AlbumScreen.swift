@@ -169,6 +169,7 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         view.backgroundColor = .systemBackground
         grid.backgroundColor = .systemBackground
         grid.contentInsetAdjustmentBehavior = .never
+        grid.automaticallyAdjustsScrollIndicatorInsets = false
         grid.alwaysBounceVertical = true
         grid.accessibilityIdentifier = "archive.grid"
         grid.dataSource = self
@@ -193,7 +194,21 @@ final class GridController: UIViewController, UICollectionViewDelegate,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard view.bounds.width > 1, view.bounds.height > 1 else { return }
-        let area = view.bounds.inset(by: view.safeAreaInsets)
+        // Let photos travel behind the floating tab bar. Only the resting
+        // position of the final row has to clear it, not the grid itself.
+        var insets = view.safeAreaInsets
+        var clearance = insets.bottom
+        insets.bottom = 0
+        let area = view.bounds.inset(by: insets)
+        if let bar = tabBarController?.tabBar, !bar.isHidden, bar.window != nil,
+           bar.window === view.window, bar.alpha > 0 {
+            let top = bar.convert(bar.bounds, to: view).minY
+            if top > area.minY { clearance = max(clearance, area.maxY - top) }
+        }
+        if grid.contentInset.bottom != clearance {
+            grid.contentInset.bottom = clearance
+            grid.verticalScrollIndicatorInsets.bottom = clearance
+        }
         guard area.width > 1, area.height > 1 else { return }
         let changed = previousWidth != area.width || previousScale != traitCollection.displayScale
         let top = max(0, grid.contentOffset.y) / max(1, layout.pitch)
@@ -277,7 +292,7 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         let rows = (items.count + columns - 1) / columns
         let y = GridMath.anchorOffset(index: anchor.index, columns: columns, stride: Double(pitch),
                                      fraction: Double(anchor.rowFraction), screenY: Double(screenY), minimum: 0,
-                                     maximum: Double(CGFloat(rows) * pitch - gap - grid.bounds.height))
+                                     maximum: Double(CGFloat(rows) * pitch - gap - grid.bounds.height + grid.contentInset.bottom))
         UIView.performWithoutAnimation {
             layout.columns = columns
             layout.invalidateLayout()
@@ -300,7 +315,7 @@ final class GridController: UIViewController, UICollectionViewDelegate,
     private func reposition(index: Int, fraction: CGFloat, screenY: CGFloat) {
         let y = GridMath.anchorOffset(index: index, columns: layout.columns, stride: Double(layout.pitch),
                                       fraction: Double(fraction), screenY: Double(screenY), minimum: 0,
-                                      maximum: Double(layout.collectionViewContentSize.height - grid.bounds.height))
+                                      maximum: Double(layout.collectionViewContentSize.height - grid.bounds.height + grid.contentInset.bottom))
         grid.setContentOffset(CGPoint(x: 0, y: CGFloat(y)), animated: false)
         grid.layoutIfNeeded()
     }
@@ -356,7 +371,7 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         guard items.indices.contains(index) else { return }
         let path = IndexPath(item: index, section: 0)
         onAnchor?(items[index].id)
-        if let cell = grid.cellForItem(at: path), grid.bounds.contains(cell.frame) { return }
+        if let cell = grid.cellForItem(at: path), grid.bounds.inset(by: grid.contentInset).contains(cell.frame) { return }
         grid.scrollToItem(at: path, at: .centeredVertically, animated: false)
         grid.layoutIfNeeded()
     }

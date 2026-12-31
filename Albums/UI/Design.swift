@@ -6,7 +6,15 @@ enum Style {
     static let gap: CGFloat = 12
     static let card: CGFloat = 28
     static var quiet: Color { Color(uiColor: .secondarySystemFill) }
-    static let accent = Color(red: 0.51, green: 0.26, blue: 0.87)
+    static let accent = Color(uiColor: UIColor { traits in
+        let highContrast = traits.accessibilityContrast == .high
+        if traits.userInterfaceStyle == .dark {
+            return highContrast ? UIColor(red: 0.90, green: 0.82, blue: 1, alpha: 1)
+                                : UIColor(red: 0.79, green: 0.66, blue: 1, alpha: 1)
+        }
+        return highContrast ? UIColor(red: 0.32, green: 0.11, blue: 0.62, alpha: 1)
+                            : UIColor(red: 0.46, green: 0.21, blue: 0.79, alpha: 1)
+    })
 }
 
 struct SourceButtonStyle: ButtonStyle {

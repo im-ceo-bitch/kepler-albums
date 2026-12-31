@@ -126,10 +126,10 @@ final class GalleryInterfaceTests: XCTestCase {
     #if DEBUG && targetEnvironment(simulator)
     @MainActor func testNativeScreensWithAnIsolatedFolder() async throws {
         let items = try fixture(count: 280)
-        let groups = [SourceAlbum(id: "sample-a", name: "Tashkent", items: Array(items[4..<52])),
-                      SourceAlbum(id: "sample-b", name: "Samarkand", items: Array(items[2..<37]))]
+        let groups = [SourceAlbum(id: "sample-a", name: L("Tashkent", "Ташкент"), items: Array(items[4..<52])),
+                      SourceAlbum(id: "sample-b", name: L("Samarkand", "Самарканд"), items: Array(items[2..<37]))]
         let catalog = Catalog(SourceSnapshot(items: items, albums: groups))
-        let store = LibraryStore(previewCatalog: catalog, title: "Archive")
+        let store = LibraryStore(previewCatalog: catalog, title: L("Archive", "Архив"))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let out = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

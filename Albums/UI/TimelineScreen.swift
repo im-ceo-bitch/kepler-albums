@@ -32,6 +32,7 @@ struct TimelineScreen: View {
                         MediaGrid(items: index.all.items, density: $density, oldestFirst: false,
                                   initialItemID: positions[.all], onAnchor: rememberGridAnchor, onViewing: onModal)
                             .id(index.revision)
+                            .ignoresSafeArea(.container, edges: .bottom)
                     } else {
                         periods(scale).id(scale)
                     }
