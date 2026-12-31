@@ -203,6 +203,7 @@ private struct AlbumSelection: View {
                     Text(L("Add to this album", "Добавить в этот альбом"))
                 }.buttonStyle(SourceButtonStyle())
             } else {
+                let favorited = allFavorites
                 HStack(spacing: 12) {
                     if personal.ready {
                         Button {
@@ -212,32 +213,32 @@ private struct AlbumSelection: View {
                         }.buttonStyle(SourceButtonStyle())
                     }
                     Button {
-                        let batch = selectedItems
-                        write(batch, favorite: !batch.allSatisfy(\.isFavorite))
+                        write(selectedItems, favorite: !favorited)
                     } label: {
-                        Image(systemName: allFavorites ? "heart.fill" : "heart").font(.title2)
+                        Image(systemName: favorited ? "heart.fill" : "heart").font(.title2)
                             .frame(minWidth: 44, minHeight: 44)
                     }
-                    .accessibilityLabel(allFavorites ? L("Remove from Favorites", "Убрать из избранного") :
+                    .accessibilityLabel(favorited ? L("Remove from Favorites", "Убрать из избранного") :
                                                         L("Add to Favorites", "В избранное"))
                     .accessibilityIdentifier("selection.favorite")
-                    Button(role: .destructive) {
-                        write(selectedItems, favorite: nil)
-                    } label: {
-                        Group {
-                            if store.deleting { ProgressView() }
-                            else { Image(systemName: "trash").font(.title2) }
-                        }.frame(minWidth: 44, minHeight: 44)
-                    }
-                    .tint(.red)
-                    .accessibilityLabel(L("Delete from Photos", "Удалить из медиатеки «Фото»"))
-                    .accessibilityIdentifier("selection.delete")
                     if custom {
-                        Button { removing = true } label: {
-                            Image(systemName: "minus.circle").font(.title2)
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .accessibilityLabel(L("Remove from album", "Убрать из альбома"))
+                        Menu {
+                            Button { removing = true } label: {
+                                Label(L("Remove from album", "Убрать из альбома"), systemImage: "minus.circle")
+                            }
+                            Button(role: .destructive) { write(selectedItems, favorite: nil) } label: {
+                                Label(L("Delete from Photos", "Удалить из медиатеки «Фото»"), systemImage: "trash")
+                            }
+                        } label: { trashLabel }
+                        .accessibilityLabel(L("Removal options", "Варианты удаления"))
+                        .accessibilityIdentifier("selection.deleteMenu")
+                    } else {
+                        Button(role: .destructive) {
+                            write(selectedItems, favorite: nil)
+                        } label: { trashLabel }
+                        .tint(.red)
+                        .accessibilityLabel(L("Delete from Photos", "Удалить из медиатеки «Фото»"))
+                        .accessibilityIdentifier("selection.delete")
                     }
                 }
             }
@@ -246,6 +247,13 @@ private struct AlbumSelection: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity)
         .background(.bar)
+    }
+
+    private var trashLabel: some View {
+        Group {
+            if store.deleting { ProgressView() }
+            else { Image(systemName: "trash").font(.title2) }
+        }.frame(minWidth: 44, minHeight: 44)
     }
 
     private var allFavorites: Bool {

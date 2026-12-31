@@ -165,7 +165,7 @@ struct AlbumsHome: View {
                       alignment: .leading, spacing: 20) {
                 ForEach(albums) { album in
                     albumLink(album) {
-                        AlbumTile(album: album, pinned: store.pinned(album), folder: false)
+                        AlbumTile(album: album, pinned: store.pinned(album))
                     }
                 }
             }

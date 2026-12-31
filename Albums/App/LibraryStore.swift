@@ -29,7 +29,8 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var task: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var needsPhotoUpdate = false
-    private var checkLimitedAccess = false
+    private var checkVisibleAssets = false
+    private var inBackground = false
     private var deletedHere = Set<String>()
 
     func restore() {
@@ -60,7 +61,7 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         busy = true
         scanned = 0
         needsPhotoUpdate = false
-        checkLimitedAccess = false
+        checkVisibleAssets = false
         let progress: @Sendable (Int) -> Void = { [weak self] count in
             guard count.isMultiple(of: 1024) else { return }
             Task { @MainActor [weak self] in
@@ -140,7 +141,7 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func resetPresentation() {
-        checkLimitedAccess = false
+        checkVisibleAssets = false
         viewerActive = false
         selecting = false
         path.removeAll()
@@ -168,8 +169,23 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         UserDefaults.standard.set(Array(pins), forKey: "favoriteAlbums")
     }
 
+    func enteredBackground() {
+        guard started, !preview else { return }
+        inBackground = true
+        timer?.cancel()
+        timer = nil
+    }
+
     func becameActive() {
         guard started, !preview else { return }
+        let resumed = inBackground
+        inBackground = false
+        // Changes can arrive during suspension. Check once on return, even if
+        // permission is unchanged or a viewer still holds the previous catalog.
+        if resumed && observing {
+            needsPhotoUpdate = true
+            checkVisibleAssets = true
+        }
         // The initial system prompt itself produces an activation callback.
         if busy && authorization == .notDetermined { return }
         reconcileAccess()
@@ -185,7 +201,7 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         } else if limited || needsPhotoUpdate {
             // A limited selection can shrink without changing PHAuthorizationStatus.
             needsPhotoUpdate = true
-            checkLimitedAccess = limited
+            checkVisibleAssets = checkVisibleAssets || limited
             scheduleRefresh()
         } else if catalog == nil && next == .authorized && !busy {
             openPhotos()
@@ -203,20 +219,20 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         Task { @MainActor [weak self] in
             guard let self, self.observing else { return }
             self.needsPhotoUpdate = true
-            self.checkLimitedAccess = self.limited
+            self.checkVisibleAssets = self.checkVisibleAssets || self.limited
             self.scheduleRefresh()
         }
     }
 
     func scheduleRefresh() {
-        guard needsPhotoUpdate, !busy, !writing, observing, timer == nil else { return }
-        guard (!viewerActive && !selecting) || checkLimitedAccess else { return }
+        guard !inBackground, needsPhotoUpdate, !busy, !writing, observing, timer == nil else { return }
+        guard (!viewerActive && !selecting) || checkVisibleAssets else { return }
         timer = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             guard let self else { return }
             self.timer = nil
             guard self.needsPhotoUpdate, !self.busy, !self.writing, self.observing,
-                  (!self.viewerActive && !self.selecting) || self.checkLimitedAccess else { return }
+                  (!self.viewerActive && !self.selecting) || self.checkVisibleAssets else { return }
             self.openPhotos()
         }
     }

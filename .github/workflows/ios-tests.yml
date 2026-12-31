@@ -61,7 +61,7 @@ jobs:
           with open(sys.argv[1]) as file:
               results = json.load(file)
           print({key: results.get(key) for key in ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests")})
-          if results["passedTests"] < 117 or results["failedTests"] or results["skippedTests"]:
+          if results["passedTests"] < 130 or results["failedTests"] or results["skippedTests"]:
               sys.exit("The full Albums test suite must run and pass")
           PYTHON
       - name: Collect only the four procedural simulator fixtures

@@ -34,14 +34,6 @@ struct MemoriesScreen: View {
                                 }
                             }
                         }
-                        if index.usesFileDates {
-                            Text(L("Dates in this folder come from the files and may differ from capture dates.",
-                                   "В этой папке подборки составлены по датам файлов. Даты съёмки могут отличаться."))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 24)
-                        }
                     }
                     .padding(.horizontal, Style.page)
                     .padding(.bottom, 32)

@@ -17,6 +17,7 @@ struct AlbumsApp: App {
                     library.restore()
                 }
                 .onChange(of: phase) { _, phase in
+                    if phase == .background { library.enteredBackground() }
                     if phase == .active { library.becameActive() }
                 }
         }
