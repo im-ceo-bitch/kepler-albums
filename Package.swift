@@ -4,7 +4,7 @@ import PackageDescription
 // Portable logic tests only. Open Albums.xcodeproj to run the iPhone app and Apple SDK tests.
 let package = Package(
     name: "AlbumsCoreTests",
-    platforms: [.macOS(.v13), .iOS(.v17)],
+    platforms: [.macOS(.v13), .iOS("26.0")],
     targets: [
         .target(name: "Albums", path: "Albums", exclude: [
             "App", "Resources", "Sources", "UI",

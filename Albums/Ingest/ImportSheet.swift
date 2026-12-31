@@ -11,6 +11,12 @@ struct ImportSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if session.busy || batchSucceeded {
+                    ImportFlower(completed: batchSucceeded)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
+                }
                 switch session.phase {
                 case .idle:
                     introduction
@@ -45,6 +51,13 @@ struct ImportSheet: View {
             }
         }
         .onDisappear { session.pause() }
+    }
+
+    private var batchSucceeded: Bool {
+        guard session.phase == .finished, let report = session.result,
+              let plan = session.plan else { return false }
+        return report.stop == nil && report.saved > 0 && report.problems.isEmpty &&
+            report.saved == plan.units.count
     }
 
     private var introduction: some View {
@@ -93,7 +106,6 @@ struct ImportSheet: View {
                 meter(L("Saving to Photos", "Сохранение в «Фото»"), n, count)
             case nil:
                 HStack(spacing: 14) {
-                    ProgressView()
                     Text(L("Preparing…", "Подготовка…"))
                 }
             }

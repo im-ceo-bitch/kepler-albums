@@ -45,17 +45,24 @@ struct AlbumScreen: View {
     }
 }
 
-private struct MediaGrid: UIViewControllerRepresentable {
+struct MediaGrid: UIViewControllerRepresentable {
     let items: [MediaItem]
     @Binding var density: Int
     let oldestFirst: Bool
+    var initialItemID: String? = nil
+    var onAnchor: ((String) -> Void)? = nil
+    var onViewing: ((Bool) -> Void)? = nil
+
     func makeUIViewController(context: Context) -> GridController {
         let binding = $density
-        return GridController(items: items, columns: density, reversed: oldestFirst) {
+        return GridController(items: items, columns: density, reversed: oldestFirst,
+                              initialItemID: initialItemID, onAnchor: onAnchor) {
             binding.wrappedValue = $0
         }
     }
     func updateUIViewController(_ controller: GridController, context: Context) {
+        controller.onAnchor = onAnchor
+        controller.onViewing = onViewing
         controller.update(columns: density, reversed: oldestFirst)
     }
     static func dismantleUIViewController(_ controller: GridController, coordinator: Void) {
@@ -109,12 +116,15 @@ private final class SquareLayout: UICollectionViewLayout {
     override var flipsHorizontallyInOppositeLayoutDirection: Bool { true }
 }
 
-private final class GridController: UIViewController, UICollectionViewDelegate,
+final class GridController: UIViewController, UICollectionViewDelegate,
     UICollectionViewDataSource, UICollectionViewDataSourcePrefetching {
     private let layout = SquareLayout()
     private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
     private var items: [MediaItem]
     private let saveDensity: (Int) -> Void
+    var onAnchor: ((String) -> Void)?
+    var onViewing: ((Bool) -> Void)?
+    private var pendingAnchor: String?
     private var reversed: Bool
     private var warm = Set<IndexPath>()
     private let dateBadge = UILabel()
@@ -126,8 +136,11 @@ private final class GridController: UIViewController, UICollectionViewDelegate,
         return CGSize(width: edge, height: edge)
     }
 
-    init(items: [MediaItem], columns: Int, reversed: Bool, save: @escaping (Int) -> Void) {
+    init(items: [MediaItem], columns: Int, reversed: Bool, initialItemID: String?,
+         onAnchor: ((String) -> Void)?, save: @escaping (Int) -> Void) {
         self.items = reversed ? Array(items.reversed()) : items
+        self.pendingAnchor = initialItemID
+        self.onAnchor = onAnchor
         self.reversed = reversed
         self.saveDensity = save
         super.init(nibName: nil, bundle: nil)
@@ -174,7 +187,9 @@ private final class GridController: UIViewController, UICollectionViewDelegate,
         if changed {
             layout.invalidateLayout()
             grid.layoutIfNeeded()
-            reposition(index: first, fraction: 0, screenY: 0)
+            let restored = pendingAnchor.flatMap { id in items.firstIndex { $0.id == id } }
+            pendingAnchor = nil
+            reposition(index: restored ?? first, fraction: 0, screenY: 0)
             refreshImages()
         }
     }
@@ -203,15 +218,16 @@ private final class GridController: UIViewController, UICollectionViewDelegate,
         let value = GridMath.columns(layout.columns, larger: grow)
         gesture.scale = 1
         guard value != layout.columns else { return }
-        resize(value, at: gesture.location(in: grid))
+        resize(value, at: gesture.location(in: grid), trackAnchor: true)
         saveDensity(value)
     }
 
-    private func resize(_ columns: Int, at point: CGPoint) {
+    private func resize(_ columns: Int, at point: CGPoint, trackAnchor: Bool = false) {
         guard layout.pitch > 0, !items.isEmpty else { return }
         let row = Int(max(0, point.y) / layout.pitch)
         let column = max(0, min(layout.columns - 1, Int(point.x / layout.pitch)))
         let index = min(items.count - 1, grid.indexPathForItem(at: point)?.item ?? row * layout.columns + column)
+        if trackAnchor { onAnchor?(items[index].id) }
         let fraction = point.y / layout.pitch - CGFloat(row)
         let screenY = point.y - grid.contentOffset.y
         stopWarming()
@@ -266,12 +282,17 @@ private final class GridController: UIViewController, UICollectionViewDelegate,
             let path = IndexPath(item: index, section: 0)
             return (self?.grid.cellForItem(at: path) as? MediaCell)?.photo
         }
+        let changed = onViewing
+        viewer.onDismissed = { changed?(false) }
+        changed?(true)
+        onAnchor?(items[path.item].id)
         present(viewer, animated: true)
     }
 
     private func reveal(_ index: Int) {
         guard items.indices.contains(index) else { return }
         let path = IndexPath(item: index, section: 0)
+        onAnchor?(items[index].id)
         if let cell = grid.cellForItem(at: path), grid.bounds.contains(cell.frame) { return }
         grid.scrollToItem(at: path, at: .centeredVertically, animated: false)
         grid.layoutIfNeeded()
@@ -301,6 +322,19 @@ private final class GridController: UIViewController, UICollectionViewDelegate,
         stopWarming()
         if presentedViewController is MediaViewerController { dismiss(animated: false) }
         for case let cell as MediaCell in grid.visibleCells { cell.reset() }
+    }
+
+    private func reportAnchor() {
+        guard let onAnchor, layout.pitch > 0 else { return }
+        let row = Int(max(0, grid.contentOffset.y) / layout.pitch)
+        let index = row * layout.columns
+        if items.indices.contains(index) { onAnchor(items[index].id) }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { reportAnchor() }
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { reportAnchor() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { reportAnchor() }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

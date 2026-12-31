@@ -8,6 +8,7 @@ import AVFoundation
 final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     UICollectionViewDelegate, UIGestureRecognizerDelegate {
 
+    var onDismissed: (() -> Void)?
     var thumbnailAt: ((Int) -> UIImageView?)?
     private let items: [MediaItem]
     private let onIndexChange: (Int) -> Void
@@ -18,6 +19,8 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     private var isClosing = false
     private var barsVisible = true
     private var lastReportedIndex: Int
+    private var dwell: Task<Void, Never>?
+    private var isOnscreen = false
     private let layout = UICollectionViewFlowLayout()
     private(set) lazy var pager = UICollectionView(frame: .zero, collectionViewLayout: layout)
     private let backdrop = UIView()
@@ -115,10 +118,41 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         sizing = false
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isOnscreen = true
+        scheduleViewDate()
+    }
+
+    /// Only a settled, successfully loaded page counts as a view. Preheating a
+    /// thumbnail or passing over an item in a fast swipe never touches history.
+    private func scheduleViewDate() {
+        dwell?.cancel()
+        guard isOnscreen, currentPage?.ready == true, !isClosing, !pager.isDragging,
+              !pager.isDecelerating, UIApplication.shared.applicationState == .active else { return }
+        let visible = index
+        dwell = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            guard let self, self.isOnscreen, self.index == visible, !self.isClosing,
+                  self.currentPage?.ready == true, !self.pager.isDragging, !self.pager.isDecelerating,
+                  UIApplication.shared.applicationState == .active else { return }
+            if case .photos(let asset) = self.item.origin {
+                let allowed = await Self.accessible(asset.localIdentifier)
+                guard allowed, !Task.isCancelled, self.index == visible, self.isOnscreen,
+                      !self.isClosing, UIApplication.shared.applicationState == .active else { return }
+            }
+            await ViewingHistory.shared.record(self.item.id, at: Date())
+        }
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
+        isOnscreen = false
+        dwell?.cancel()
         super.viewDidDisappear(animated)
         stopPlayback()
         if isBeingDismissed || isClosing {
+            onDismissed?()
+            onDismissed = nil
             for case let page as ViewerPage in pager.visibleCells { page.clearPage() }
         }
     }
@@ -253,13 +287,33 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func appDidEnterBackground(_ notification: Notification) {
+        dwell?.cancel()
         stopPlayback()
     }
 
+    private nonisolated static func accessible(_ identifier: String) async -> Bool {
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .authorized: return true
+        case .limited:
+            return PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count == 1
+        default: return false
+        }
+    }
+
     @objc private func appDidBecomeActive(_ notification: Notification) {
-        guard !isClosing, !items.isEmpty, case .photos = item.origin else { return }
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard status != .authorized && status != .limited else { return }
+        guard !isClosing, !items.isEmpty else { return }
+        guard case .photos(let asset) = item.origin else { scheduleViewDate(); return }
+        dwell?.cancel()
+        let identifier = asset.localIdentifier
+        let visible = index
+        Task { [weak self] in
+            let allowed = await Self.accessible(identifier)
+            guard let self, !self.isClosing, self.index == visible else { return }
+            if allowed { self.scheduleViewDate() } else { self.closeRevokedItem() }
+        }
+    }
+
+    private func closeRevokedItem() {
         // Also dismiss a player presented over this controller after revocation.
         isClosing = true
         stopPlayback()
@@ -313,8 +367,9 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         guard let page = cell as? ViewerPage else { return }
         page.show(items[indexPath.item], initialPreview: thumbnailAt?(indexPath.item)?.image)
         page.onPreviewLoaded = { [weak self] in
-            guard let self, self.index == indexPath.item, !self.item.isVideo else { return }
-            self.action.isEnabled = true
+            guard let self, self.index == indexPath.item else { return }
+            self.scheduleViewDate()
+            if !self.item.isVideo { self.action.isEnabled = true }
         }
         page.onToggleBars = { [weak self] in
             guard let self else { return }
@@ -335,7 +390,10 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         (cell as? ViewerPage)?.clearPage()
     }
 
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { stopPlayback() }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        dwell?.cancel()
+        stopPlayback()
+    }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !sizing, viewport.width > 0, !items.isEmpty, !isClosing else { return }
@@ -353,6 +411,7 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     }
 
     private func settlePage() {
+        scheduleViewDate()
         guard lastReportedIndex != index else { return }
         lastReportedIndex = index
         onIndexChange(index)

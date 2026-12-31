@@ -57,6 +57,7 @@ struct LimitedAccessButton: UIViewControllerRepresentable {
 struct SourceSheet: View {
     enum Action { case photos, folder, reopen, refresh, forget }
     @ObservedObject var store: LibraryStore
+    var historyChanged: () -> Void = {}
     let select: (Action) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -105,6 +106,7 @@ struct SourceSheet: View {
                     Text(L("Photos uses locally available previews. Files uses file dates. A Live Photo in Files can appear as two separate items.",
                            "В «Фото» используются доступные на устройстве миниатюры. В папке учитываются даты файлов. Live Photo там может отображаться как два отдельных объекта."))
                 }
+                HistoryOptions(changed: historyChanged)
             }
             .tint(.primary)
             .navigationTitle(L("Source", "Источник"))

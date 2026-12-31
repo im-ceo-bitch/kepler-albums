@@ -8,46 +8,28 @@ struct AlbumsHome: View {
     @State private var request: ImportSelection?
     @State private var sources = false
     @State private var pending: SourceSheet.Action?
-    @State private var query = ""
+    @State private var tab = ArchiveTab.albums
+    @State private var historyOptions = false
+    @State private var historyChange = UUID()
+    @State private var showLoading = false
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        NavigationStack(path: $store.path) {
-            Group {
-                if let catalog = store.catalog {
-                    dashboard(catalog)
-                        .navigationTitle(L("Albums", "Альбомы"))
-                        .toolbar {
-                            if store.choice == .folder, let all = catalog.automatic.first(where: { $0.kind == .all }),
-                               !all.items.isEmpty {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    Button { request = ImportSelection(items: all.items) } label: {
-                                        Image(systemName: "square.and.arrow.down")
-                                    }
-                                    .accessibilityLabel(L("Import folder into Photos", "Импортировать папку в «Фото»"))
-                                    .accessibilityIdentifier("folder.import")
-                                    .disabled(store.busy)
-                                }
-                            }
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button { sources = true } label: { Image(systemName: "ellipsis") }
-                                    .accessibilityLabel(L("Manage sources", "Управление источниками"))
-                                    .disabled(store.busy)
-                            }
-                        }
-                } else if !store.busy {
-                    welcome
-                } else { Color(uiColor: .systemBackground) }
-            }
-            .navigationDestination(for: String.self) { id in
-                if let album = store.catalog?.album(id: id) ?? currentPersonal.first(where: { $0.id == id }) {
-                    AlbumScreen(album: album, personal: personal, importSelection: importAction)
-                        .id(store.revision)
-                }
+        Group {
+            if let catalog = store.catalog {
+                ArchiveTabs(store: store, personal: personal, selection: $tab, catalog: catalog,
+                            personalReady: personalRevision == store.revision,
+                            historyChange: historyChange, importSelection: importAction,
+                            openSources: { sources = true }, dashboard: albumList(catalog))
+                    .id(store.revision)
+            } else {
+                welcome
             }
         }
+        .disabled(blocking)
+        .accessibilityHidden(blocking)
         .tint(.primary)
         .task(id: store.revision) {
             let expected = store.revision
@@ -66,17 +48,33 @@ struct AlbumsHome: View {
         .onChange(of: store.path) { _, path in
             if path.isEmpty { store.scheduleRefresh() }
         }
-        .onChange(of: store.choice) { _, _ in query = "" }
-        .onChange(of: store.revision) { _, _ in
-            if store.choice == .folder { query = "" }
+        .onChange(of: store.choice) { _, _ in tab = .albums }
+        .task(id: store.loading) {
+            showLoading = false
+            guard blocking else { return }
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            if blocking { showLoading = true }
         }
         .sheet(isPresented: $sources, onDismiss: runSelection) {
-            SourceSheet(store: store) { action in
+            SourceSheet(store: store, historyChanged: { historyChange = UUID() }) { action in
                 pending = action
                 sources = false
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $historyOptions) {
+            NavigationStack {
+                List { HistoryOptions { historyChange = UUID() } }
+                    .navigationTitle(L("Viewing history", "История просмотров"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L("Done", "Готово")) { historyOptions = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $store.picker) {
             FolderPicker { url in
@@ -85,7 +83,7 @@ struct AlbumsHome: View {
             }.ignoresSafeArea()
         }
         .overlay {
-            if let source = store.loading, store.catalog == nil || store.choice != source || source == .folder {
+            if let source = store.loading, showLoading, blocking {
                 progress(source)
             }
         }
@@ -95,6 +93,33 @@ struct AlbumsHome: View {
         )) {
             Button(L("OK", "Хорошо")) { store.notice = nil }
         } message: { Text(store.notice ?? "") }
+    }
+
+    private var blocking: Bool {
+        guard let source = store.loading else { return false }
+        return store.catalog == nil || store.choice != source || source == .folder
+    }
+
+    private func albumList(_ catalog: Catalog) -> some View {
+        dashboard(catalog)
+            .navigationTitle(L("Albums", "Альбомы"))
+            .toolbar {
+                if store.choice == .folder, let all = catalog.automatic.first, !all.items.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { request = ImportSelection(items: all.items) } label: {
+                            Image(systemName: "square.and.arrow.down")
+                        }
+                        .accessibilityLabel(L("Import folder into Photos", "Импортировать папку в «Фото»"))
+                        .accessibilityIdentifier("folder.import")
+                        .disabled(store.busy)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { sources = true } label: { Image(systemName: "ellipsis") }
+                        .accessibilityLabel(L("Manage sources", "Управление источниками"))
+                        .disabled(store.busy)
+                }
+            }
     }
 
     private var currentPersonal: [Album] {
@@ -129,13 +154,7 @@ struct AlbumsHome: View {
             ScrollView {
                 VStack(spacing: 16) {
                     Spacer(minLength: 22)
-                    Image("Lavender").resizable().frame(width: 110, height: 110)
-                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                        }
-                        .accessibilityHidden(true)
+                    WelcomeFlower()
                     Text(L("Albums", "Альбомы"))
                         .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                     Text(L("Open your photo library or choose a folder in Files. Your originals stay in place.",
@@ -165,6 +184,8 @@ struct AlbumsHome: View {
                             Button(L("Forget folder", "Забыть папку")) { store.forgetFolder() }
                                 .foregroundStyle(.secondary).frame(minHeight: 44)
                         }
+                        Button(L("Viewing history", "История просмотров")) { historyOptions = true }
+                            .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44)
                     }
                     .padding(.bottom, 26)
                 }
@@ -178,7 +199,7 @@ struct AlbumsHome: View {
 
     private func progress(_ source: SourceChoice) -> some View {
         VStack(spacing: 16) {
-            ProgressView().controlSize(.large)
+            AlbumsLiveIcon(size: 64)
             Text(source == .photos ? L("Opening Photos", "Открываем медиатеку") :
                                       L("Reading folder", "Читаем папку"))
                 .font(.title2.bold()).multilineTextAlignment(.center)
@@ -225,18 +246,13 @@ struct AlbumsHome: View {
                     } actions: {
                         Button(L("Choose source", "Выбрать источник")) { sources = true }.buttonStyle(.bordered)
                     }.padding(.vertical, 40)
-                } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                } else {
                     tiles(first)
                     albumSection(L("Personal albums", "Личные альбомы"),
                                  currentPersonal.filter { !remaining.contains($0.id) })
                     albumSection(store.choice == .folder ? L("Folders", "Папки") :
                                  L("Albums in Photos", "Альбомы в «Фото»"), named)
                     albumSection(L("Media Types", "Типы медиафайлов"), types)
-                } else {
-                    let results = albums.filter { $0.matches(query) }
-                    if results.isEmpty {
-                        ContentUnavailableView.search(text: query).padding(.vertical, 60)
-                    } else { tiles(results) }
                 }
                 if let error = personal.loadError {
                     Text(error).font(.footnote).foregroundStyle(.secondary).padding(.top, 20)
@@ -256,9 +272,6 @@ struct AlbumsHome: View {
             .id(store.revision)
             .padding(.horizontal, Style.page).padding(.bottom, 36)
         }
-        .scrollDismissesKeyboard(.immediately)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: Text(L("Find an album", "Найти альбом")))
     }
 
     @ViewBuilder private func albumSection(_ title: String, _ albums: [Album]) -> some View {

@@ -26,6 +26,7 @@ struct OrganizeButton: View {
     @ObservedObject var personal: PersonalAlbums
     var importSelection: (([MediaItem]) -> Void)? = nil
     var oldestFirst = false
+    var onSelecting: ((Bool) -> Void)? = nil
     @State private var session: SelectionSession?
     @State private var pending = PendingImport()
 
@@ -33,6 +34,7 @@ struct OrganizeButton: View {
         Button {
             let ordered = oldestFirst ? Array(album.items.reversed()) : album.items
             pending.batch = []
+            onSelecting?(true)
             session = SelectionSession(album: album, ordered: ordered, oldestFirst: oldestFirst)
         } label: {
             Label(L("Select", "Выбрать"), systemImage: "checkmark.circle").labelStyle(.iconOnly)
@@ -40,6 +42,7 @@ struct OrganizeButton: View {
         .accessibilityIdentifier("album.select")
         .disabled(!personal.ready && importSelection == nil)
         .fullScreenCover(item: $session, onDismiss: {
+            onSelecting?(false)
             guard !pending.batch.isEmpty else { return }
             let batch = pending.batch
             pending.batch = []

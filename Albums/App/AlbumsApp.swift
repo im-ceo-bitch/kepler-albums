@@ -11,6 +11,7 @@ struct AlbumsApp: App {
                 .task { library.restore() }
                 .onChange(of: phase) { _, phase in
                     if phase == .active { library.becameActive() }
+                    else if phase == .background { Task { await ViewingHistory.shared.flush() } }
                 }
         }
     }

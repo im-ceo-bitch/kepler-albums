@@ -2,16 +2,25 @@
 
 Native iOS photo and video gallery built with Swift.
 
-## Block 02 · Personal albums and import into Photos
+## Block 03 · Timeline, memories and search
 
-Open [Albums.xcodeproj](Albums.xcodeproj) in Xcode 26 or later and select the Albums scheme. The app targets iPhone on iOS 17 and later. Run `swift test` for the portable logic suite.
+Open [Albums.xcodeproj](Albums.xcodeproj) in Xcode 26 or later and select the Albums scheme. This release targets iPhone on iOS 26 or later. Run `swift test` for the portable logic suite.
+
+- Albums opens first. The native tab bar also offers a chronological Library, Memories and a dedicated Search control.
+- Browse by year, month or day. Search in English or Russian by date, type, collection and local file name. A folder's file dates can differ from capture dates.
+- Rediscover anniversaries and highlights. The 90-day collection relies on genuine local viewing dates. Tracking can be paused and the on-device history erased separately.
+- The Swift flower respects Reduce Motion. The Home Screen artwork remains static.
+
+[User guide](Documentation/Albums-03.md) · [Build and tests](Documentation/Build-and-QA.md)
+
+## Block 02 · Personal albums and import into Photos
 
 - Select by tapping or swiping. Create and pin local albums for each source. Source suggestions depend on observed folder or album membership.
 - Review a folder or a selection before adding copies to Photos. Inspect skipped files, Live Photo pairs, duplicate candidates and available space. A separate confirmation starts the write. Source files remain in place.
 - Existing Photos matches require the same name and identical accessible original bytes. Renamed, hidden or inaccessible copies can be missed. iCloud Photos can sync new assets if enabled.
-- Use test media first. Device validation and the full Xcode test suite are pending.
+- Use disposable test media for device validation before writing to a personal library.
 
-[Current guide and limitations](Documentation/Albums-02.md) · [Build and tests](Documentation/Build-and-QA.md)
+[Import guide and limitations](Documentation/Albums-02.md) · [Build and tests](Documentation/Build-and-QA.md)
 
 ## Block 01 · Native photo browser
 

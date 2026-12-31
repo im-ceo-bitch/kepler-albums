@@ -50,6 +50,7 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published var notice: String?
     @Published var picker = false
 
+    var detailActive = false
     private(set) var collectionScope: String?
     private let defaults = UserDefaults.standard
     private var task: Task<Void, Never>?
@@ -188,6 +189,7 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func accept(_ result: LoadedSource) {
+        detailActive = false
         let changedSource = choice != result.choice || result.choice == .folder
         if changedSource { path.removeAll() }
         observePhotos(result.choice == .photos)
@@ -219,6 +221,7 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func reset() {
+        detailActive = false
         path.removeAll()
         ImagePipeline.shared.clear()
         catalog = nil
@@ -279,12 +282,12 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         guard needsPhotoUpdate, !busy, choice == .photos else { return }
         // Do not interrupt playback for an unrelated new photo. A limited-library
         // change can be a revocation, so update that case even inside an album.
-        guard path.isEmpty || limited else { return }
+        guard (path.isEmpty && !detailActive) || limited else { return }
         timer?.cancel()
         timer = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             guard let self, !busy, choice == .photos, needsPhotoUpdate,
-                  path.isEmpty || limited else { return }
+                  (path.isEmpty && !detailActive) || limited else { return }
             openPhotos()
         }
     }
