@@ -30,8 +30,8 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     private let dateLabel = UILabel()
     private let pagePill = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let position = UILabel()
-    private let previous = UIButton(type: .system)
-    private let next = UIButton(type: .system)
+    private let previousButton = UIButton(type: .system)
+    private let nextButton = UIButton(type: .system)
     private var controls: [UIView] { [close, action, datePill, pagePill] }
     private var videoRequest: PHImageRequestID?
     private var fileLoad: Task<Void, Never>?
@@ -162,21 +162,21 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     private func installControls() {
         close.accessibilityIdentifier = "viewer.close"
         action.accessibilityIdentifier = "viewer.primary"
-        previous.accessibilityIdentifier = "viewer.previous"
-        next.accessibilityIdentifier = "viewer.next"
+        previousButton.accessibilityIdentifier = "viewer.previous"
+        nextButton.accessibilityIdentifier = "viewer.next"
         configure(close, symbol: "xmark", label: L("Close", "Закрыть"), glass: true)
-        configure(previous, symbol: "chevron.backward", label: L("Previous", "Назад"), glass: false)
-        configure(next, symbol: "chevron.forward", label: L("Next", "Вперёд"), glass: false)
+        configure(previousButton, symbol: "chevron.backward", label: L("Previous", "Назад"), glass: false)
+        configure(nextButton, symbol: "chevron.forward", label: L("Next", "Вперёд"), glass: false)
         close.addTarget(self, action: #selector(closeViewer), for: .touchUpInside)
-        previous.addTarget(self, action: #selector(previousPage), for: .touchUpInside)
-        next.addTarget(self, action: #selector(nextPage), for: .touchUpInside)
+        previousButton.addTarget(self, action: #selector(previousPage), for: .touchUpInside)
+        nextButton.addTarget(self, action: #selector(nextPage), for: .touchUpInside)
         action.addTarget(self, action: #selector(performPrimary), for: .touchUpInside)
 
         for control in controls {
             control.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(control)
         }
-        for button in [close, action, previous, next] {
+        for button in [close, action, previousButton, nextButton] {
             button.widthAnchor.constraint(equalToConstant: 46).isActive = true
             button.heightAnchor.constraint(equalToConstant: 46).isActive = true
         }
@@ -198,7 +198,7 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         dateLabel.numberOfLines = 2
         dateLabel.accessibilityTraits.insert(.header)
         datePill.contentView.addSubview(dateLabel)
-        let pageControls = UIStackView(arrangedSubviews: [previous, position, next])
+        let pageControls = UIStackView(arrangedSubviews: [previousButton, position, nextButton])
         pageControls.axis = .horizontal
         pageControls.alignment = .center
         pageControls.spacing = 3
@@ -267,8 +267,8 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         let count = items.count.formatted()
         position.text = current + " / " + count
         position.accessibilityLabel = current + L(" of ", " из ") + count
-        previous.isEnabled = index > 0
-        next.isEnabled = index < items.count - 1
+        previousButton.isEnabled = index > 0
+        nextButton.isEnabled = index < items.count - 1
         pagePill.isHidden = items.count < 2
         refreshAction(zoomed: currentPage?.isMagnified == true)
     }
