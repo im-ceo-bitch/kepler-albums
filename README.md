@@ -2,9 +2,19 @@
 
 Native iOS photo and video gallery built with Swift.
 
-## Block 03 · Timeline, memories and search
+## Albums 1.0 (4) · iPhone · iOS 26+
 
-Open [Albums.xcodeproj](Albums.xcodeproj) in Xcode 26 or later and select the Albums scheme. This release targets iPhone on iOS 26 or later. Run `swift test` for the portable logic suite.
+Browse Photos or a folder in Files. The album dashboard opens first. There is no automatic import, server upload or original-file deletion. The UI supports Russian and English. The Home Screen label is localized in 61 variants.
+
+- Block 04 anchors grid resizing to one photo, supports edge scrolling during selection and restores a zoomed view on rotation.
+- Full-screen pages take priority over prefetching. Inactive metadata indexes can be released under memory pressure.
+- Import checks consider alternate names within each exact duplicate group and stop stalled resource comparisons. Review uncovered or unavailable items before saving.
+
+[Using the gallery](Documentation/Albums-04.md) · [Device & simulator checks](Documentation/Build-and-QA.md) · [Internal release on Mac](Documentation/Internal-Release.md)
+
+Open Albums.xcodeproj in Xcode 26 or newer. Select the Albums scheme. The iOS check workflow tests with synthetic files and builds an unsigned Release. No signing or distribution keys are used in CI. For domain logic on Linux run `swift test -j 3`.
+
+## Block 03 · Timeline, memories and search
 
 - Albums opens first. The native tab bar also offers a chronological Library, Memories and a dedicated Search control.
 - Browse by year, month or day. Search in English or Russian by date, type, collection and local file name. A folder's file dates can differ from capture dates.
@@ -31,7 +41,7 @@ The first version browses a Photos library or a folder selected in Files. It doe
 
 ## Project handoff
 
-Place the reviewed project at the repository root. Inspect the ZIP in a separate directory before merging. Stage only reviewed project files and intentionally licensed design assets. Keep original media, test libraries, diagnostics, signing material and local configuration outside this repository. Review the complete staged diff before pushing.
+Use the repository root as the Xcode project directory. Stage only reviewed project files and intentionally licensed design assets. Keep original media, test libraries, diagnostics, signing material and local configuration outside this repository. Review the complete staged diff before pushing.
 
 ## Development contract
 

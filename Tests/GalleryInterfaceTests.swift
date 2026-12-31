@@ -58,11 +58,18 @@ final class GalleryInterfaceTests: XCTestCase {
             urls.append(url)
         }
         let base = Calendar.current.date(byAdding: .year, value: -1, to: Date()) ?? Date.distantPast
-        return (0..<count).map { i in
-            MediaItem(id: "test/\(root.lastPathComponent)/\(i)", origin: .file(urls[i % urls.count]),
-                      date: base.addingTimeInterval(-Double(i) * 86400 * 3), isVideo: false,
-                      isFavorite: i % 11 == 1, isScreenshot: i % 9 == 7)
+        var result = [MediaItem]()
+        result.reserveCapacity(count)
+        let prefix = "test/" + root.lastPathComponent + "/"
+        for i in 0..<count {
+            let url = urls[i % urls.count]
+            let date = base.addingTimeInterval(-259_200.0 * Double(i))
+            var item = MediaItem(id: prefix + String(i), origin: .file(url), date: date, isVideo: false)
+            item.isFavorite = (i % 11 == 1)
+            item.isScreenshot = (i % 9 == 7)
+            result.append(item)
         }
+        return result
     }
 
     @MainActor func testReusedThumbnailDropsOldAccessibilityTextAndBitmap() throws {

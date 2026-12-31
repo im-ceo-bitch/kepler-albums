@@ -45,6 +45,12 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -resultBundlePath "$RUNNER_TEMP/Albums.xcresult" \
             -configuration Debug -parallel-testing-enabled NO test
+      - name: Show failing test messages
+        if: failure()
+        run: |
+          if [ -d "$RUNNER_TEMP/Albums.xcresult" ]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Albums.xcresult"
+          fi
       - name: Verify the executed test count
         run: |
           xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Albums.xcresult" > "$RUNNER_TEMP/summary.json"
