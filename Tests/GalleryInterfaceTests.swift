@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreVideo
 import Photos
 import UIKit
 import SwiftUI
@@ -73,6 +75,23 @@ final class GalleryInterfaceTests: XCTestCase {
         return result
     }
 
+    @MainActor func testUnifiedAlbumCoversKeepAllItemsFirstAndNeverRepeatPins() throws {
+        var items = try fixture(count: 8)
+        items.append(MediaItem(id: "video", origin: items[0].origin, date: nil, isVideo: true))
+        let named = SourceAlbum(id: "sample", name: "Pinterest", items: [items[0]])
+        let personal = Album(SourceAlbum(id: "personal/one", name: "Trips", items: [items[1]]))
+        let catalog = Catalog(SourceSnapshot(items: items, albums: [named]))
+        let covers = AlbumsHome.orderedAlbums(in: catalog, personal: [personal]) { _ in false }
+        XCTAssertEqual(covers.map(\.id), ["automatic/all", "source/sample", "source/personal/one",
+                                          "automatic/favorites", "automatic/photos", "automatic/videos",
+                                          "automatic/screenshots"])
+        let pinned = AlbumsHome.orderedAlbums(in: catalog, personal: [personal]) {
+            $0.id == personal.id || $0.kind == .videos
+        }
+        XCTAssertEqual(pinned.prefix(3).map(\.id), ["automatic/all", personal.id, "automatic/videos"])
+        XCTAssertEqual(pinned.map(\.id).sorted(), covers.map(\.id).sorted())
+    }
+
     @MainActor func testReusedThumbnailDropsOldAccessibilityTextAndBitmap() throws {
         let items = try fixture(count: 2)
         let cell = MediaCell(frame: CGRect(x: 0, y: 0, width: 136, height: 136))
@@ -125,6 +144,21 @@ final class GalleryInterfaceTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func saveSyntheticScreen(_ view: UIView, name: String) throws {
+        let out = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AlbumsSyntheticScreens")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        XCTAssertGreaterThan(view.bounds.width, 300)
+        XCTAssertGreaterThan(view.bounds.height, 300)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let screenshot = UIGraphicsImageRenderer(bounds: view.bounds, format: format).pngData { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        XCTAssertGreaterThan(screenshot.count, 4000)
+        try screenshot.write(to: out.appendingPathComponent("\(name).png"), options: .atomic)
+    }
+
     @MainActor func testNativeScreensWithAnIsolatedCatalog() async throws {
         let items = try fixture(count: 280)
         let groups = [SourceAlbum(id: "sample-a", name: L("Tashkent", "Ташкент"), items: Array(items[4..<52])),
@@ -133,31 +167,19 @@ final class GalleryInterfaceTests: XCTestCase {
         let store = LibraryStore(previewCatalog: catalog, title: L("Archive", "Архив"))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        let out = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AlbumsSyntheticScreens")
-        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         defer {
             window.isHidden = true
             window.rootViewController = nil
             ImagePipeline.shared.clear()
         }
-        for tab in [ArchiveTab.albums, .library, .memories, .search] {
+        for tab in [ArchiveTab.albums, .memories, .search] {
             let host = UIHostingController(rootView: AlbumsHome(store: store, initialTab: tab))
             host.overrideUserInterfaceStyle = tab == .memories ? .dark : .light
             window.rootViewController = host
             window.isHidden = false
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(1150))
-            let view = try XCTUnwrap(host.view)
-            XCTAssertGreaterThan(view.bounds.width, 300)
-            XCTAssertGreaterThan(view.bounds.height, 300)
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 2
-            let screenshot = UIGraphicsImageRenderer(bounds: view.bounds, format: format).pngData { _ in
-                view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
-            }
-            XCTAssertGreaterThan(screenshot.count, 4000)
-            try screenshot.write(to: out.appendingPathComponent("\(tab).png"), options: .atomic)
+            try saveSyntheticScreen(host.view, name: String(describing: tab))
         }
         XCTAssertEqual(store.catalog?.total, items.count)
         XCTAssertNil(store.collectionScope)
@@ -237,3 +259,152 @@ extension GalleryInterfaceTests {
     }
     #endif
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// Four seconds of a moving spot on a dark background. No audio input,
+/// Photos access, networking, sample downloads or bundled media.
+private enum SyntheticMovie {
+    private static let width = 320
+    private static let height = 240
+    private enum Failure: Error { case pixelBuffer, writerInput, encoding }
+
+    private static func frame(_ index: Int) throws -> CVReadOnlyPixelBuffer {
+        var storage: CVPixelBuffer?
+        let status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &storage)
+        guard status == kCVReturnSuccess, let buffer = storage,
+              CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw Failure.pixelBuffer }
+        guard let bytes = CVPixelBufferGetBaseAddress(buffer) else {
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            throw Failure.pixelBuffer
+        }
+        let pitch = CVPixelBufferGetBytesPerRow(buffer)
+        let center = 36 + index * 5
+        for y in 0..<height {
+            let row = bytes.advanced(by: y * pitch).assumingMemoryBound(to: UInt32.self)
+            let dy = y - height / 2
+            for x in 0..<width {
+                let dx = x - center
+                row[x] = dx * dx + dy * dy < 900 ? 0xffffd279 : 0xff27233b
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return CVReadOnlyPixelBuffer(unsafeBuffer: buffer)
+    }
+
+    static func write(to url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height
+        ])
+        guard writer.canAdd(input) else { throw Failure.writerInput }
+        let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: nil)
+        try writer.start()
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        writer.startSession(atSourceTime: .zero)
+        for index in 0..<48 {
+            try await receiver.append(frame(index), with: CMTime(value: Int64(index), timescale: 12))
+        }
+        writer.endSession(atSourceTime: CMTime(value: 4, timescale: 1))
+        receiver.finish()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? Failure.encoding }
+    }
+}
+
+extension GalleryInterfaceTests {
+    @MainActor private func control(_ id: String, in view: UIView) -> UIControl? {
+        if view.accessibilityIdentifier == id { return view as? UIControl }
+        for child in view.subviews {
+            if let result = control(id, in: child) { return result }
+        }
+        return nil
+    }
+
+    @MainActor private func movieLayer(in layer: CALayer) -> AVPlayerLayer? {
+        if let movie = layer as? AVPlayerLayer { return movie }
+        for child in layer.sublayers ?? [] {
+            if let result = movieLayer(in: child) { return result }
+        }
+        return nil
+    }
+
+    /// Poll observable conditions without blocking UIKit, the player, or async asset loading.
+    @MainActor private func eventually(_ message: String, until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                throw NSError(domain: "GalleryInterfaceTests", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for " + message])
+            }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    @MainActor func testInlineMoviePlaysAndReleasesWhenPaging() async throws {
+        let photos = try fixture(count: 11)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await SyntheticMovie.write(to: url)
+        let movie = MediaItem(id: "test/" + url.lastPathComponent, origin: .file(url),
+                              date: photos.first?.date, isVideo: true, duration: 4)
+        let viewer = MediaViewerController(items: [movie] + photos, initialIndex: 0) { _ in }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = viewer
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer {
+            viewer.closeForLibraryChange()
+            window.isHidden = true
+            window.rootViewController = nil
+            ImagePipeline.shared.clear()
+        }
+
+        try await eventually("a visible inline movie") {
+            guard let page = viewer.currentPage, page.hasMovie,
+                  let layer = self.movieLayer(in: page.contentView.layer) else { return false }
+            return layer.isReadyForDisplay && !layer.isHidden && layer.opacity > 0 && !layer.bounds.isEmpty
+        }
+        let page = try XCTUnwrap(viewer.currentPage)
+        let layer = try XCTUnwrap(movieLayer(in: page.contentView.layer))
+        let player = try XCTUnwrap(layer.player)
+        XCTAssertNil(viewer.presentedViewController)
+        XCTAssertTrue(player.isMuted)
+        let seek = try XCTUnwrap(control("viewer.seek", in: viewer.view) as? UISlider)
+        let play = try XCTUnwrap(control("viewer.playPause", in: viewer.view) as? UIButton)
+        let mute = try XCTUnwrap(control("viewer.mute", in: viewer.view) as? UIButton)
+        let next = try XCTUnwrap(control("viewer.next", in: viewer.view) as? UIButton)
+        try await eventually("muted autoplay and a moving playhead") {
+            player.rate > 0 && player.currentTime().seconds > 0.12 && seek.value > 0 && seek.maximumValue > 3.8
+        }
+        XCTAssertTrue(play.isEnabled)
+        let beforePause = player.currentTime().seconds
+        play.sendActions(for: .touchUpInside)
+        try await eventually("pause before reaching the end") {
+            player.timeControlStatus == .paused && abs(player.currentTime().seconds - beforePause) < 0.4
+        }
+        let target: Float = beforePause < 1.5 ? 2.5 : 0.5
+        seek.sendActions(for: .touchDown)
+        seek.value = target
+        seek.sendActions(for: .valueChanged)
+        seek.sendActions(for: .touchUpInside)
+        try await eventually("seek while paused") {
+            abs(player.currentTime().seconds - Double(target)) < 0.12 && player.rate == 0
+        }
+        mute.sendActions(for: .touchUpInside)
+        try await eventually("unmute") { !player.isMuted }
+        play.sendActions(for: .touchUpInside)
+        try await eventually("resume from selected time") {
+            player.rate > 0 && player.currentTime().seconds > Double(target) + 0.05
+        }
+        next.sendActions(for: .touchUpInside)
+        try await eventually("a still photo and full player teardown") {
+            viewer.index == 1 && viewer.currentPage?.ready == true && !page.hasMovie &&
+                layer.superlayer == nil && layer.player == nil && player.currentItem == nil && player.rate == 0
+        }
+        XCTAssertNil(viewer.presentedViewController)
+        XCTAssertFalse(try XCTUnwrap(viewer.currentPage).hasMovie)
+        try saveSyntheticScreen(viewer.view, name: "viewer")
+    }
+}
+#endif

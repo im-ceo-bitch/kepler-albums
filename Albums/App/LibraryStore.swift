@@ -117,7 +117,9 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                         ImagePipeline.shared.invalidate(delta.removed.union(delta.edited))
                     }
                 }
-                if let id = path.last, !id.hasPrefix("source/personal/"), next.album(id: id) == nil {
+                // Only the first entry belongs to the catalog. TimelineIndex
+                // validates a year, month or day pushed within All Items.
+                if let id = path.first, !id.hasPrefix("source/personal/"), next.album(id: id) == nil {
                     path.removeAll()
                 }
                 catalog = next

@@ -11,7 +11,7 @@ struct AlbumsHome: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
-    init(store: LibraryStore, initialTab: ArchiveTab = .library) {
+    init(store: LibraryStore, initialTab: ArchiveTab = .albums) {
         self.store = store
         _tab = State(initialValue: initialTab)
     }
@@ -103,15 +103,25 @@ struct AlbumsHome: View {
         }
     }
 
+    /// Keep the first cover stable. Pinned albums move next to All Items,
+    /// retaining their relative order without repeating them in another section.
+    static func orderedAlbums(in catalog: Catalog, personal: [Album], pinned: (Album) -> Bool) -> [Album] {
+        var first = catalog.automatic.filter { $0.kind == .all }
+        var others: [Album] = []
+        for album in catalog.named + personal + catalog.automatic where album.kind != .all {
+            if pinned(album) { first.append(album) }
+            else { others.append(album) }
+        }
+        return first + others
+    }
+
     private func albumList(_ catalog: Catalog) -> some View {
         let local = personalSession == store.sessionID ? personal.albums : []
-        let covers = catalog.automatic.filter { $0.kind == .all || $0.kind == .favorites || store.pinned($0) }
-        let types = catalog.automatic.filter { $0.kind != .all && $0.kind != .favorites && !store.pinned($0) }
-        let pinned = (catalog.named + local).filter { store.pinned($0) }
-        let named = catalog.named.filter { !store.pinned($0) }
-        let unpinnedLocal = local.filter { !store.pinned($0) }
+        let albums = Self.orderedAlbums(in: catalog, personal: local, pinned: store.pinned)
+        let column = GridItem(.flexible(), spacing: Style.gap, alignment: .top)
+        let columns = Array(repeating: column, count: textSize.isAccessibilitySize ? 1 : 2)
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 if catalog.total == 0 {
                     ContentUnavailableView(
                         store.limited ? L("No accessible photos or videos", "Нет доступных фото и видео") :
@@ -119,18 +129,9 @@ struct AlbumsHome: View {
                         systemImage: "photo.on.rectangle"
                     ).padding(.vertical, 36)
                 }
-                // Put Photos albums in a single grid, including the first row.
-                // A library with one named album now shows it next to All Items.
-                tiles(covers + pinned + named)
-                if !unpinnedLocal.isEmpty {
-                    sectionTitle(L("Personal albums", "Личные альбомы"))
-                    tiles(unpinnedLocal)
-                }
-                if !types.isEmpty {
-                    sectionTitle(L("Media Types", "Типы медиафайлов"))
-                    ForEach(types) { album in
-                        albumLink(album) { row(album, showCover: false) }
-                        if types.last?.id != album.id { Divider().padding(.leading, 40) }
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                    ForEach(albums) { album in
+                        albumLink(album)
                     }
                 }
                 if let error = personal.loadError {
@@ -151,67 +152,26 @@ struct AlbumsHome: View {
         }
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            .padding(.top, 26).padding(.bottom, Style.gap)
-    }
-
-    @ViewBuilder private func tiles(_ albums: [Album]) -> some View {
-        if albums.count == 1, let only = albums.first {
-            albumLink(only) { row(only, showCover: true) }
-        } else if !albums.isEmpty {
-            let size: GridItem.Size = textSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 136)
-            LazyVGrid(columns: [GridItem(size, spacing: Style.gap, alignment: .top)],
-                      alignment: .leading, spacing: 20) {
-                ForEach(albums) { album in
-                    albumLink(album) {
-                        AlbumTile(album: album, pinned: store.pinned(album))
-                    }
+    private func albumLink(_ album: Album) -> some View {
+        let pinned = store.pinned(album)
+        return NavigationLink(value: album.id) {
+            AlbumTile(album: album, pinned: pinned)
+        }
+        .buttonStyle(CoverButtonStyle())
+        .contextMenu {
+            if album.kind != .all {
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { store.togglePin(album) }
+                } label: {
+                    Label(pinned ? L("Unpin album", "Открепить") : L("Pin album", "Закрепить"),
+                          systemImage: pinned ? "pin.slash" : "pin")
                 }
+            }
+            Button {
+                if store.path.isEmpty { store.path.append(album.id) }
+            } label: {
+                Label(L("Open album", "Открыть альбом"), systemImage: "rectangle.stack")
             }
         }
-    }
-
-    private func row(_ album: Album, showCover: Bool) -> some View {
-        HStack(spacing: Style.gap) {
-            if showCover, let item = album.items.first {
-                Cover(item: item).id(item.id)
-                    .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-            } else {
-                Image(systemName: album.kind?.symbol ?? "rectangle.stack")
-                    .font(.title3).foregroundStyle(Style.accent).frame(width: 28)
-            }
-            Text(verbatim: album.title)
-                .font(showCover ? .headline : .body)
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(verbatim: album.items.count.formatted())
-                .monospacedDigit().foregroundStyle(.secondary)
-            Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary)
-        }
-        .frame(minHeight: 48)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-
-    private func albumLink<Content: View>(_ album: Album, @ViewBuilder label: () -> Content) -> some View {
-        NavigationLink(value: album.id, label: label)
-            .buttonStyle(CoverButtonStyle())
-            .contextMenu {
-                if album.kind != .all && album.kind != .favorites {
-                    let pinned = store.pinned(album)
-                    Button {
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { store.togglePin(album) }
-                    } label: {
-                        Label(pinned ? L("Unpin album", "Открепить") : L("Pin album", "Закрепить"),
-                              systemImage: pinned ? "pin.slash" : "pin")
-                    }
-                }
-                Button { store.path.append(album.id) } label: {
-                    Label(L("Open album", "Открыть альбом"), systemImage: "rectangle.stack")
-                }
-            }
     }
 }

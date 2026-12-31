@@ -182,6 +182,14 @@
 			isa = PBXBuildFile;
 			fileRef = 8DACE868C2AB4553DBC299FC /* ViewerPage.swift */;
 		};
+		FFE17421F4794F2CB413390B /* MovieControls.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 21DD84234DA64E4982F72B50 /* MovieControls.swift */;
+		};
+		D9A33412DBE645498AC3CEF0 /* ViewerFilmstrip.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 0AEBC9F6333B4A2CBBFDB5DD /* ViewerFilmstrip.swift */;
+		};
 		2BC88246BC530EF67DA9F9A6 /* ViewerTransition.swift in Sources */ = {
 			isa = PBXBuildFile;
 			fileRef = 13536CCC5A1B7239CBF839B0 /* ViewerTransition.swift */;
@@ -423,6 +431,18 @@
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
 			path = "Albums/Viewer/ViewerPage.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		21DD84234DA64E4982F72B50 /* MovieControls.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Albums/Viewer/MovieControls.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		0AEBC9F6333B4A2CBBFDB5DD /* ViewerFilmstrip.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Albums/Viewer/ViewerFilmstrip.swift";
 			sourceTree = SOURCE_ROOT;
 		};
 		13536CCC5A1B7239CBF839B0 /* ViewerTransition.swift */ = {
@@ -768,6 +788,8 @@
 				3832AE4ABF321EF36B87A47C /* MediaViewerController.swift */,
 				DB672EFF222F8BE31DE53281 /* ViewerMotion.swift */,
 				8DACE868C2AB4553DBC299FC /* ViewerPage.swift */,
+				21DD84234DA64E4982F72B50 /* MovieControls.swift */,
+				0AEBC9F6333B4A2CBBFDB5DD /* ViewerFilmstrip.swift */,
 				13536CCC5A1B7239CBF839B0 /* ViewerTransition.swift */,
 			);
 			name = Viewer;
@@ -1105,6 +1127,8 @@
 				FA5E888697BDC28B163C163D /* MediaViewerController.swift in Sources */,
 				8F8357334209134337C30596 /* ViewerMotion.swift in Sources */,
 				2305ADC30613165AC0F72F96 /* ViewerPage.swift in Sources */,
+				FFE17421F4794F2CB413390B /* MovieControls.swift in Sources */,
+				D9A33412DBE645498AC3CEF0 /* ViewerFilmstrip.swift in Sources */,
 				2BC88246BC530EF67DA9F9A6 /* ViewerTransition.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

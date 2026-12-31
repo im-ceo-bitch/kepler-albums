@@ -1,13 +1,12 @@
 import SwiftUI
 import UIKit
 
-enum ArchiveTab: Hashable { case library, albums, memories, search }
+enum ArchiveTab: Hashable { case albums, memories, search }
 
 /// This shell owns the short selection animation. Its children are already
 /// constructed snapshots so ticking the symbol never triggers an index build.
-private struct NativeBar<Library: View, Albums: View, Memories: View, Search: View>: View {
+private struct NativeBar<Albums: View, Memories: View, Search: View>: View {
     @Binding var selection: ArchiveTab
-    let library: Library
     let albums: Albums
     let memories: Memories
     let search: Search
@@ -24,9 +23,6 @@ private struct NativeBar<Library: View, Albums: View, Memories: View, Search: Vi
 
     var body: some View {
         TabView(selection: $selection) {
-            Tab(L("Library", "Медиатека"), systemImage: "photo.on.rectangle", value: ArchiveTab.library) {
-                library
-            }
             Tab(L("Albums", "Альбомы"), systemImage: "rectangle.stack", value: ArchiveTab.albums) {
                 albums
             }
@@ -108,7 +104,6 @@ struct ArchiveTabs<Dashboard: View>: View {
     let dashboard: Dashboard
 
     @State private var day = DiscoveryDay()
-    @State private var libraryPath: [String] = []
     @State private var memoryPath: [String] = []
     @State private var searchPath: [String] = []
     @State private var timeline: TimelineIndex?
@@ -122,6 +117,10 @@ struct ArchiveTabs<Dashboard: View>: View {
     @Environment(\.scenePhase) private var scene
 
     private var all: [MediaItem] { catalog.automatic.first?.items ?? [] }
+    private var timelineActive: Bool {
+        guard selection == .albums, let id = store.path.first else { return false }
+        return catalog.automatic.first?.id == id && catalog.automatic.first?.kind == .all
+    }
     private var named: [Album] { personalReady ? personal.albums : [] }
     private var refresh: IndexRefresh {
         IndexRefresh(day: day, revision: store.revision)
@@ -131,7 +130,7 @@ struct ArchiveTabs<Dashboard: View>: View {
     }
 
     var body: some View {
-        NativeBar(selection: $selection, library: libraryRoot, albums: albumRoot,
+        NativeBar(selection: $selection, albums: albumRoot,
                   memories: memoriesRoot, search: searchRoot)
             .onChange(of: selection) { _, next in
                 if next == .memories { pulse &+= 1 }
@@ -148,10 +147,10 @@ struct ArchiveTabs<Dashboard: View>: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 releaseHiddenIndexes()
             }
-            // The album dashboard can open without indexing three other tabs.
+            // Opening Albums does not build a timeline until All Items is opened.
             // Switching away cancels unfinished work. Completed indexes survive
             // tab switches until their inputs change or iOS requests memory.
-            .task(id: selection == .library ? refresh : nil) { await prepareTimeline() }
+            .task(id: timelineActive ? refresh : nil) { await prepareTimeline() }
             .task(id: selection == .memories ? refresh : nil) { await prepareMemories() }
             .task(id: selection == .search ? searchRefresh : nil) { await prepareSearch() }
             .onChange(of: personal.revision) { _, _ in
@@ -161,17 +160,19 @@ struct ArchiveTabs<Dashboard: View>: View {
     }
 
     private func releaseHiddenIndexes() {
-        if selection != .library && libraryPath.isEmpty { timeline = nil; timelineFor = nil }
+        if !timelineActive { timeline = nil; timelineFor = nil }
         if selection != .memories && memoryPath.isEmpty { memories = nil; memoriesFor = nil }
         if selection != .search && searchPath.isEmpty { search = nil; searchFor = nil }
     }
 
     private func prepareTimeline() async {
         let expected = refresh
-        guard selection == .library, timelineFor != expected else { return }
+        guard timelineActive, timelineFor != expected else { return }
         let snapshot = await DiscoveryBuilder.timeline(all, day: expected.day)
-        guard !Task.isCancelled, expected == refresh, selection == .library else { return }
-        if let id = libraryPath.last, snapshot.period(id: id) == nil { libraryPath.removeAll() }
+        guard !Task.isCancelled, expected == refresh, timelineActive else { return }
+        if store.path.count > 1, snapshot.period(id: store.path.last) == nil {
+            store.path.removeLast()
+        }
         timeline = snapshot
         timelineFor = expected
     }
@@ -220,33 +221,26 @@ struct ArchiveTabs<Dashboard: View>: View {
         let next = DiscoveryDay()
         guard next != day else { return }
         day = next
-        if !libraryPath.isEmpty, timeline?.period(id: libraryPath.last) != nil {
-            libraryPath.removeAll()
-        }
     }
 
     private var albumRoot: some View {
         NavigationStack(path: $store.path) {
             dashboard.navigationDestination(for: String.self) { id in
-                detail(catalog.album(id: id) ?? named.first { $0.id == id })
-            }
-        }
-    }
-
-    private var libraryRoot: some View {
-        NavigationStack(path: $libraryPath) {
-            Group {
-                if let timeline {
-                    TimelineScreen(index: timeline, personal: personal,
-                                   openPeriod: { libraryPath.append($0) })
-                } else { loading }
-            }
-            .toolbar {
-                if store.limited {
-                    ToolbarItem(placement: .topBarLeading) { LibraryAccessButton() }
+                let album = catalog.album(id: id) ?? named.first { $0.id == id }
+                if album?.kind == .all {
+                    Group {
+                        if let timeline {
+                            TimelineScreen(index: timeline, personal: personal, openPeriod: { period in
+                                guard store.path == [id], self.timeline?.period(id: period) != nil else { return }
+                                store.path.append(period)
+                            })
+                        } else { loading }
+                    }
+                    .toolbar(.hidden, for: .tabBar)
+                } else {
+                    detail(album ?? timeline?.album(id: id))
                 }
             }
-            .navigationDestination(for: String.self) { id in detail(timeline?.album(id: id)) }
         }
     }
 

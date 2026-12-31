@@ -36,7 +36,7 @@ struct TimelineScreen: View {
                 }
             }
         }
-        .navigationTitle(L("Library", "Медиатека"))
+        .navigationTitle(index.all.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !index.all.items.isEmpty {

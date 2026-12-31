@@ -48,7 +48,7 @@ struct TimelineIndex: Sendable {
             guard let b else { return true }
             return a > b
         }
-        all = Album(SourceAlbum(id: "time/all", name: L("Library", "Медиатека"), items: ordered))
+        all = Album(SourceAlbum(id: "time/all", name: CollectionKind.all.name, items: ordered))
         var offsets = [String: Int]()
         offsets.reserveCapacity(ordered.count)
         for (position, item) in ordered.enumerated() { offsets[item.id] = position }
