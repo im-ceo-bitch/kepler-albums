@@ -1,0 +1,520 @@
+import UIKit
+import Photos
+import AVKit
+import AVFoundation
+
+/// A snapshot of one visible album, including its access lease. No new permissions are
+/// requested here. Reordering the library cannot move the page under the user's finger.
+final class MediaViewerController: UIViewController, UICollectionViewDataSource,
+    UICollectionViewDelegate, UIGestureRecognizerDelegate {
+
+    var thumbnailAt: ((Int) -> UIImageView?)?
+    private let items: [MediaItem]
+    private let onIndexChange: (Int) -> Void
+    private(set) var index: Int
+    private var item: MediaItem { items[index] }
+    private var viewport = CGSize.zero
+    private var sizing = false
+    private var isClosing = false
+    private var barsVisible = true
+    private var lastReportedIndex: Int
+    private let layout = UICollectionViewFlowLayout()
+    private(set) lazy var pager = UICollectionView(frame: .zero, collectionViewLayout: layout)
+    private let backdrop = UIView()
+    private let close = UIButton(type: .system)
+    private let action = UIButton(type: .system)
+    private let datePill = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let dateLabel = UILabel()
+    private let pagePill = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let position = UILabel()
+    private let previous = UIButton(type: .system)
+    private let next = UIButton(type: .system)
+    private var controls: [UIView] { [close, action, datePill, pagePill] }
+    private var videoRequest: PHImageRequestID?
+    private var fileLoad: Task<Void, Never>?
+    private var videoGeneration = 0
+
+    var currentPage: ViewerPage? {
+        pager.cellForItem(at: IndexPath(item: index, section: 0)) as? ViewerPage
+    }
+
+    init(items: [MediaItem], initialIndex: Int, onIndexChange: @escaping (Int) -> Void) {
+        self.items = items
+        self.index = max(0, min(items.count - 1, initialIndex))
+        self.lastReportedIndex = self.index
+        self.onIndexChange = onIndexChange
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .custom
+        transitioningDelegate = self
+        modalPresentationCapturesStatusBarAppearance = true
+        overrideUserInterfaceStyle = .dark
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var prefersStatusBarHidden: Bool { !barsVisible && !UIAccessibility.isVoiceOverRunning }
+    override var prefersHomeIndicatorAutoHidden: Bool { !barsVisible }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        view.accessibilityViewIsModal = true
+        backdrop.backgroundColor = .black
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.frame = view.bounds
+        view.addSubview(backdrop)
+
+        layout.scrollDirection = .horizontal
+        layout.minimumLineSpacing = 0
+        layout.minimumInteritemSpacing = 0
+        layout.sectionInset = .zero
+        pager.backgroundColor = .clear
+        pager.semanticContentAttribute = .forceLeftToRight
+        pager.contentInsetAdjustmentBehavior = .never
+        pager.isPagingEnabled = true
+        pager.scrollsToTop = false
+        pager.isPrefetchingEnabled = false
+        pager.showsHorizontalScrollIndicator = false
+        pager.register(ViewerPage.self, forCellWithReuseIdentifier: "ViewerPage")
+        pager.dataSource = self
+        pager.delegate = self
+        view.addSubview(pager)
+        let pull = UIPanGestureRecognizer(target: self, action: #selector(dragToClose(_:)))
+        pull.maximumNumberOfTouches = 1
+        pull.delegate = self
+        view.addGestureRecognizer(pull)
+        pager.panGestureRecognizer.maximumNumberOfTouches = 1
+        pager.panGestureRecognizer.require(toFail: pull)
+        installControls()
+        refreshLabels()
+        NotificationCenter.default.addObserver(self, selector: #selector(voiceOverChanged(_:)),
+            name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground(_:)),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive(_:)),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        pagePill.layer.cornerRadius = pagePill.bounds.height / 2
+        datePill.layer.cornerRadius = min(26, datePill.bounds.height / 2)
+        let size = view.bounds.size
+        guard viewport != size, size.width > 0, size.height > 0, !sizing else { return }
+        sizing = true
+        viewport = size
+        pager.transform = .identity
+        pager.frame = view.bounds
+        layout.itemSize = size
+        layout.invalidateLayout()
+        pager.layoutIfNeeded()
+        pager.setContentOffset(CGPoint(x: CGFloat(index) * size.width, y: 0), animated: false)
+        pager.layoutIfNeeded()
+        sizing = false
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        stopPlayback()
+        if isBeingDismissed || isClosing {
+            for case let page as ViewerPage in pager.visibleCells { page.clearPage() }
+        }
+    }
+
+    // MARK: Controls
+
+    private func installControls() {
+        close.accessibilityIdentifier = "viewer.close"
+        action.accessibilityIdentifier = "viewer.primary"
+        previous.accessibilityIdentifier = "viewer.previous"
+        next.accessibilityIdentifier = "viewer.next"
+        configure(close, symbol: "xmark", label: L("Close", "Закрыть"), glass: true)
+        configure(previous, symbol: "chevron.backward", label: L("Previous", "Назад"), glass: false)
+        configure(next, symbol: "chevron.forward", label: L("Next", "Вперёд"), glass: false)
+        close.addTarget(self, action: #selector(closeViewer), for: .touchUpInside)
+        previous.addTarget(self, action: #selector(previousPage), for: .touchUpInside)
+        next.addTarget(self, action: #selector(nextPage), for: .touchUpInside)
+        action.addTarget(self, action: #selector(performPrimary), for: .touchUpInside)
+
+        for control in controls {
+            control.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(control)
+        }
+        for button in [close, action, previous, next] {
+            button.widthAnchor.constraint(equalToConstant: 46).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        }
+        for pill in [datePill, pagePill] {
+            pill.clipsToBounds = true
+            pill.layer.cornerCurve = .continuous
+        }
+        datePill.isUserInteractionEnabled = false
+        for label in [dateLabel, position] {
+            label.textColor = .white
+            label.textAlignment = .center
+            label.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+            label.adjustsFontForContentSizeCategory = true
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.65
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        dateLabel.numberOfLines = 2
+        dateLabel.accessibilityTraits.insert(.header)
+        datePill.contentView.addSubview(dateLabel)
+        let pageControls = UIStackView(arrangedSubviews: [previous, position, next])
+        pageControls.axis = .horizontal
+        pageControls.alignment = .center
+        pageControls.spacing = 3
+        pageControls.translatesAutoresizingMaskIntoConstraints = false
+        pagePill.contentView.addSubview(pageControls)
+
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            close.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            close.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            action.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            action.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            datePill.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            datePill.leadingAnchor.constraint(greaterThanOrEqualTo: close.trailingAnchor, constant: 8),
+            datePill.trailingAnchor.constraint(lessThanOrEqualTo: action.leadingAnchor, constant: -8),
+            datePill.topAnchor.constraint(equalTo: close.topAnchor),
+            datePill.heightAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            dateLabel.leadingAnchor.constraint(equalTo: datePill.leadingAnchor, constant: 15),
+            dateLabel.trailingAnchor.constraint(equalTo: datePill.trailingAnchor, constant: -15),
+            dateLabel.topAnchor.constraint(equalTo: datePill.topAnchor, constant: 5),
+            dateLabel.bottomAnchor.constraint(equalTo: datePill.bottomAnchor, constant: -5),
+            pagePill.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
+            pagePill.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            pagePill.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -28),
+            pageControls.leadingAnchor.constraint(equalTo: pagePill.leadingAnchor, constant: 2),
+            pageControls.trailingAnchor.constraint(equalTo: pagePill.trailingAnchor, constant: -2),
+            pageControls.topAnchor.constraint(equalTo: pagePill.topAnchor, constant: 2),
+            pageControls.bottomAnchor.constraint(equalTo: pagePill.bottomAnchor, constant: -2)
+        ])
+    }
+
+    private func configure(_ button: UIButton, symbol: String, label: String, glass: Bool) {
+        var config = UIButton.Configuration.plain()
+        if glass {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                config = .glass()
+            } else {
+                config.background.visualEffect = UIBlurEffect(style: .systemThinMaterialDark)
+            }
+            #else
+            config.background.visualEffect = UIBlurEffect(style: .systemThinMaterialDark)
+            #endif
+        }
+        config.image = UIImage(systemName: symbol, withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+        config.baseForegroundColor = .white
+        config.cornerStyle = .capsule
+        config.contentInsets = .zero
+        button.configuration = config
+        button.accessibilityLabel = label
+        button.tintColor = .white
+    }
+
+    private func refreshLabels() {
+        guard !items.isEmpty else { return }
+        if let date = item.date {
+            let format = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .autoupdatingCurrent)
+            dateLabel.text = date.formatted(format)
+        } else if case .file(let url) = item.origin {
+            dateLabel.text = url.lastPathComponent
+        } else {
+            dateLabel.text = item.isVideo ? L("Video", "Видео") : L("Photo", "Фото")
+        }
+        let current = (index + 1).formatted()
+        let count = items.count.formatted()
+        position.text = current + " / " + count
+        position.accessibilityLabel = current + L(" of ", " из ") + count
+        previous.isEnabled = index > 0
+        next.isEnabled = index < items.count - 1
+        pagePill.isHidden = items.count < 2
+        refreshAction(zoomed: currentPage?.isMagnified == true)
+    }
+
+    private func refreshAction(zoomed: Bool) {
+        guard !items.isEmpty else { return }
+        action.isEnabled = item.isVideo || currentPage?.ready == true
+        if item.isVideo {
+            configure(action, symbol: "play.fill", label: L("Play video", "Воспроизвести видео"), glass: true)
+        } else if item.isLivePhoto {
+            configure(action, symbol: "livephoto", label: L("Play Live Photo", "Воспроизвести Live Photo"), glass: true)
+        } else {
+            configure(action, symbol: zoomed ? "minus.magnifyingglass" : "plus.magnifyingglass",
+                      label: zoomed ? L("Zoom out", "Уменьшить") : L("Zoom in", "Увеличить"), glass: true)
+        }
+    }
+
+    @objc private func appDidEnterBackground(_ notification: Notification) {
+        stopPlayback()
+    }
+
+    @objc private func appDidBecomeActive(_ notification: Notification) {
+        guard !isClosing, !items.isEmpty, case .photos = item.origin else { return }
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status != .authorized && status != .limited else { return }
+        // Also dismiss a player presented over this controller after revocation.
+        isClosing = true
+        stopPlayback()
+        for case let page as ViewerPage in pager.visibleCells { page.clearPage() }
+        presentingViewController?.dismiss(animated: false)
+    }
+
+    @objc private func voiceOverChanged(_ notification: Notification) {
+        if UIAccessibility.isVoiceOverRunning { setBarsVisible(true) }
+    }
+
+    private func setBarsVisible(_ visible: Bool) {
+        barsVisible = visible || UIAccessibility.isVoiceOverRunning
+        let duration = UIAccessibility.isReduceMotionEnabled ? 0.0 : 0.18
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.controls.forEach { $0.alpha = self.barsVisible ? 1 : 0 }
+            self.setNeedsStatusBarAppearanceUpdate()
+            self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+        }
+    }
+
+    @objc private func previousPage() { move(to: index - 1) }
+    @objc private func nextPage() { move(to: index + 1) }
+
+    private func move(to target: Int) {
+        guard items.indices.contains(target), !isClosing, !pager.isDragging, !pager.isDecelerating else { return }
+        stopPlayback()
+        pager.isScrollEnabled = true
+        let animate = !UIAccessibility.isReduceMotionEnabled && !UIAccessibility.isVoiceOverRunning
+        pager.setContentOffset(CGPoint(x: CGFloat(target) * viewport.width, y: 0), animated: animate)
+        if !animate { settlePage() }
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        closeViewer()
+        return true
+    }
+
+    // MARK: Paging
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        items.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        collectionView.dequeueReusableCell(withReuseIdentifier: "ViewerPage", for: indexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        guard let page = cell as? ViewerPage else { return }
+        page.show(items[indexPath.item], initialPreview: thumbnailAt?(indexPath.item)?.image)
+        page.onPreviewLoaded = { [weak self] in
+            guard let self, self.index == indexPath.item, !self.item.isVideo else { return }
+            self.action.isEnabled = true
+        }
+        page.onToggleBars = { [weak self] in
+            guard let self else { return }
+            self.setBarsVisible(!self.barsVisible)
+        }
+        page.onZoom = { [weak self] zoomed in
+            guard let self, self.index == indexPath.item else { return }
+            if self.pager.isScrollEnabled == zoomed {
+                self.pager.isScrollEnabled = !zoomed
+                self.refreshAction(zoomed: zoomed)
+            }
+        }
+        page.onLiveUnavailable = { [weak self] in self?.showUnavailable() }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        (cell as? ViewerPage)?.clearPage()
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { stopPlayback() }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !sizing, viewport.width > 0, !items.isEmpty, !isClosing else { return }
+        let nearest = Int((scrollView.contentOffset.x / viewport.width).rounded())
+        guard items.indices.contains(nearest), nearest != index else { return }
+        stopPlayback()
+        index = nearest
+        refreshLabels()
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settlePage() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { settlePage() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { settlePage() }
+    }
+
+    private func settlePage() {
+        guard lastReportedIndex != index else { return }
+        lastReportedIndex = index
+        onIndexChange(index)
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .pageScrolled, argument: position.accessibilityLabel)
+        }
+    }
+
+    // MARK: Drag down
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer, !isClosing, !pager.isDecelerating,
+              !pager.isDragging, currentPage?.isMagnified == false else { return false }
+        return ViewerMotion.accepts(pan.velocity(in: view))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var ancestor = touch.view
+        while let child = ancestor {
+            if child is UIControl { return false }
+            ancestor = child.superview
+        }
+        return true
+    }
+
+    @objc private func dragToClose(_ pan: UIPanGestureRecognizer) {
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        let motion = ViewerMotion(delta: pan.translation(in: view), speed: pan.velocity(in: view).y,
+                                  height: view.bounds.height, reducedMotion: reduced)
+        switch pan.state {
+        case .began:
+            stopPlayback()
+        case .changed:
+            pager.transform = CGAffineTransform(translationX: motion.translation.x, y: motion.translation.y)
+                .scaledBy(x: motion.scale, y: motion.scale)
+            backdrop.alpha = motion.backgroundAlpha
+            controls.forEach { $0.alpha = barsVisible ? motion.controlsAlpha : 0 }
+        case .ended, .cancelled, .failed:
+            if pan.state == .ended, motion.shouldClose {
+                closeViewer()
+            } else {
+                UIView.animate(withDuration: reduced ? 0.1 : 0.29, delay: 0,
+                               usingSpringWithDamping: 0.93, initialSpringVelocity: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.pager.transform = .identity
+                    self.backdrop.alpha = 1
+                    self.controls.forEach { $0.alpha = self.barsVisible ? 1 : 0 }
+                }
+            }
+        default: break
+        }
+    }
+
+    @objc private func closeViewer() {
+        guard !isClosing, presentedViewController == nil else { return }
+        settlePage()
+        isClosing = true
+        stopPlayback()
+        dismiss(animated: true)
+    }
+
+    // MARK: Playback
+
+    @objc private func performPrimary() {
+        guard !items.isEmpty, !isClosing, !pager.isDragging, !pager.isDecelerating else { return }
+        if item.isVideo {
+            playVideo()
+        } else if item.isLivePhoto {
+            currentPage?.playLive()
+        } else {
+            currentPage?.toggleZoom()
+        }
+    }
+
+    private func stopPlayback() {
+        videoGeneration &+= 1
+        if let videoRequest { PHImageManager.default().cancelImageRequest(videoRequest) }
+        videoRequest = nil
+        fileLoad?.cancel()
+        fileLoad = nil
+        action.configuration?.showsActivityIndicator = false
+        action.isEnabled = !items.isEmpty && (item.isVideo || currentPage?.ready == true)
+        currentPage?.stopLive()
+    }
+
+    private func playVideo() {
+        stopPlayback()
+        let token = videoGeneration
+        action.configuration?.showsActivityIndicator = true
+        action.isEnabled = false
+        switch item.origin {
+        case .photos(let asset):
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = false
+            options.deliveryMode = .automatic
+            videoRequest = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) {
+                [weak self] playerItem, _ in
+                DispatchQueue.main.async { self?.presentVideo(playerItem, token: token) }
+            }
+        case .file(let url):
+            guard url.isFileURL else { presentVideo(nil, token: token); return }
+            let lease = item.accessLease
+            fileLoad = Task { [weak self] in
+                defer { withExtendedLifetime(lease) {} }
+                let available = await Self.isLocalMovie(url)
+                guard !Task.isCancelled else { return }
+                guard available else { self?.presentVideo(nil, token: token); return }
+                let asset = AVURLAsset(url: url, options: [
+                    AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)
+                ])
+                let playable = (try? await asset.load(.isPlayable)) == true
+                guard !Task.isCancelled else { return }
+                self?.presentVideo(playable ? AVPlayerItem(asset: asset) : nil, token: token)
+            }
+        }
+    }
+
+    private nonisolated static func isLocalMovie(_ url: URL) async -> Bool {
+        guard url.isFileURL, let values = try? url.resourceValues(forKeys: [
+            .isRegularFileKey, .isSymbolicLinkKey, .isReadableKey, .ubiquitousItemDownloadingStatusKey
+        ]) else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true && values.isReadable != false
+            && values.ubiquitousItemDownloadingStatus != .notDownloaded
+    }
+
+    private func presentVideo(_ playerItem: AVPlayerItem?, token: Int) {
+        guard videoGeneration == token, presentedViewController == nil, view.window != nil, !isClosing else { return }
+        videoRequest = nil
+        fileLoad = nil
+        action.configuration?.showsActivityIndicator = false
+        action.isEnabled = true
+        guard let playerItem else { showUnavailable(); return }
+        let player = AVPlayerViewController()
+        player.modalPresentationStyle = .fullScreen
+        player.allowsPictureInPicturePlayback = false
+        player.player = AVPlayer(playerItem: playerItem)
+        present(player, animated: !UIAccessibility.isReduceMotionEnabled) { [weak player] in
+            player?.player?.play()
+        }
+    }
+
+    private func showUnavailable() {
+        guard presentedViewController == nil, !isClosing, view.window != nil else { return }
+        let message: String
+        switch item.origin {
+        case .photos:
+            message = L("Check library access and download the original in Photos.",
+                        "Проверьте доступ к медиатеке и загрузите оригинал в «Фото».")
+        case .file:
+            message = L("Check that the file opens in Files and is available offline.",
+                        "Убедитесь, что файл открывается в «Файлах» и доступен без интернета.")
+        }
+        let alert = UIAlertController(title: L("Playback unavailable", "Не удалось воспроизвести"),
+                                      message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: L("OK", "ОК"), style: .default))
+        present(alert, animated: true)
+    }
+}
+
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        let descriptor = fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]])
+        return UIFont(descriptor: descriptor, size: pointSize)
+    }
+}

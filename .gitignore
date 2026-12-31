@@ -83,3 +83,13 @@ Diagnostics/
 *.aae
 *.AAE
 *.xmp
+
+# Local additions for the Albums app
+.swiftpm/
+Configuration/Local.xcconfig
+*.xcarchive
+*.xcresult
+*.dSYM
+.env
+.env.*
+Fixtures/Personal/

@@ -1,6 +1,13 @@
-# Albums
+# Kepler Albums
 
 Native iOS photo and video gallery built with Swift.
+
+## Block 01 · Native photo browser
+
+Open [Albums.xcodeproj](Albums.xcodeproj) in Xcode with the Albums scheme. This version browses a Photos library or a folder selected in Files. It does not import or delete originals. The app label is localized as Albums / Альбомы.
+
+- [Features and limits](Documentation/Albums-01.md)
+- [Build and tests](Documentation/Build-and-QA.md)
 
 ## Project handoff
 

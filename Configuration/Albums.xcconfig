@@ -1,0 +1,6 @@
+// Shared settings. A local override next to this file can provide the real team and ID.
+ALBUMS_BUNDLE_ID = app.iumrah.albums
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+CODE_SIGN_STYLE = Automatic
+#include? "Local.xcconfig"
