@@ -18,6 +18,9 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
     private var generation = 0
     private var previousSize = CGSize.zero
     private var requestedDetail = false
+    private var displayImage: UIImage?
+    private var releaseTask: Task<Void, Never>?
+    private var fitting = false
     private var liveView: PHLivePhotoView?
     private var liveRequest: PHImageRequestID?
     private var liveGeneration = 0
@@ -93,10 +96,13 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         super.layoutSubviews()
         let size = contentView.bounds.size
         guard size != previousSize, size.width > 0, size.height > 0 else { return }
+        // Capture the normalized focus before rotating. A panorama keeps its
+        // current subject even if the viewport changes aspect ratio completely.
+        let focus = zoomFocus()
         previousSize = size
         scroll.frame = contentView.bounds
         spinner.center = CGPoint(x: size.width / 2, y: size.height / 2)
-        fitCanvas()
+        fitCanvas(restoring: focus)
     }
 
     override func prepareForReuse() {
@@ -106,6 +112,10 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
 
     func clearPage() {
         generation &+= 1
+        releaseTask?.cancel()
+        releaseTask = nil
+        displayImage = nil
+        requestedDetail = false
         stopLive()
         ticket?.cancel()
         ticket = nil
@@ -123,7 +133,6 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         item = nil
         ready = false
         image.image = nil
-        requestedDetail = false
         message.isHidden = true
         spinner.stopAnimating()
     }
@@ -136,7 +145,7 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         image.accessibilityLabel = media.isVideo ? L("Video", "Видео") :
             (media.isLivePhoto ? "Live Photo" : L("Photo", "Фото"))
         scroll.maximumZoomScale = media.isVideo ? 1 : 6
-        scroll.pinchGestureRecognizer?.isEnabled = !media.isVideo
+        scroll.pinchGestureRecognizer?.isEnabled = false
         if let initialPreview {
             image.image = initialPreview
             fitCanvas()
@@ -163,16 +172,21 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         ticket = ImagePipeline.shared.request(media, pixels: CGSize(width: side, height: side),
                                               mode: .full) { [weak self] result in
             guard let self, self.generation == current else { return }
-            self.spinner.stopAnimating()
+            self.ticket = nil
+            if self.liveRequest == nil { self.spinner.stopAnimating() }
             if let result {
                 self.image.image = result
                 self.image.isAccessibilityElement = true
                 if !detail {
                     self.ready = true
+                    self.displayImage = result
+                    self.scroll.pinchGestureRecognizer?.isEnabled = !media.isVideo
                     self.fitCanvas()
                     self.onPreviewLoaded?()
                 }
-            } else if !detail {
+            } else if detail {
+                self.requestedDetail = false
+            } else {
                 self.image.image = nil
                 self.image.isAccessibilityElement = false
                 switch media.origin {
@@ -206,13 +220,26 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         let width = scroll.bounds.width / 2.5
         let height = scroll.bounds.height / 2.5
         let center = point ?? CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
-        let rect = CGRect(x: center.x - width / 2, y: center.y - height / 2,
-                          width: width, height: height)
-        scroll.zoom(to: rect, animated: animate)
+        let target = CGSize(width: width, height: height)
+        let origin = ViewerMotion.viewportOrigin(center: center, extent: canvas.bounds.size, viewport: target)
+        scroll.zoom(to: CGRect(origin: origin, size: target), animated: animate)
     }
 
-    private func fitCanvas() {
+    private struct Focus {
+        let relative: CGPoint
+        let scale: CGFloat
+    }
+
+    private func zoomFocus() -> Focus? {
+        guard ready, scroll.zoomScale > 1.01, canvas.bounds.width > 0, canvas.bounds.height > 0 else { return nil }
+        let center = scroll.convert(CGPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: canvas)
+        let point = CGPoint(x: center.x / canvas.bounds.width, y: center.y / canvas.bounds.height)
+        return Focus(relative: point, scale: scroll.zoomScale)
+    }
+
+    private func fitCanvas(restoring focus: Focus? = nil) {
         guard let bitmap = image.image, scroll.bounds.width > 0, scroll.bounds.height > 0 else { return }
+        fitting = true
         scroll.setZoomScale(1, animated: false)
         var aspect = bitmap.size
         // The grid may carry a square crop. Preserve the destination geometry while
@@ -226,8 +253,13 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         canvas.frame = CGRect(origin: .zero, size: size)
         image.frame = canvas.bounds
         scroll.contentSize = size
+        if let focus { scroll.setZoomScale(min(focus.scale, scroll.maximumZoomScale), animated: false) }
         centerCanvas()
-        scroll.contentOffset = CGPoint(x: -scroll.contentInset.left, y: -scroll.contentInset.top)
+        let fraction = focus?.relative ?? CGPoint(x: 0.5, y: 0.5)
+        let center = CGPoint(x: scroll.contentSize.width * fraction.x, y: scroll.contentSize.height * fraction.y)
+        scroll.contentOffset = ViewerMotion.viewportOrigin(center: center, extent: scroll.contentSize,
+                                                         viewport: scroll.bounds.size)
+        fitting = false
         updatePaging()
     }
 
@@ -251,17 +283,50 @@ final class ViewerPage: UICollectionViewCell, UIScrollViewDelegate, PHLivePhotoV
         return canvas
     }
 
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        guard !fitting else { return }
+        releaseTask?.cancel()
+        stopLive()
+    }
+
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        guard !fitting else { return }
         centerCanvas()
         updatePaging()
-        if scroll.zoomScale > 1.25, !requestedDetail, ready {
+        if scroll.zoomScale > 1.25, !requestedDetail, ready, !fitting {
+            releaseTask?.cancel()
             requestedDetail = true
             requestImage(detail: true)
+        } else if scroll.zoomScale <= 1.01, requestedDetail {
+            deferRelease()
         }
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        guard !fitting else { return }
         updatePaging()
+        if scale <= 1.01, requestedDetail { deferRelease() }
+    }
+
+    private func deferRelease() {
+        releaseTask?.cancel()
+        releaseTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard let self, !self.isMagnified else { return }
+            self.discardDetail()
+        }
+    }
+
+    /// Return to the screen-size frame without resampling or moving the canvas.
+    func discardDetail() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        guard requestedDetail, let displayImage else { return }
+        generation &+= 1
+        ticket?.cancel()
+        ticket = nil
+        requestedDetail = false
+        image.image = displayImage
     }
 
     func imageRect(in container: UIView) -> CGRect { image.convert(image.bounds, to: container) }

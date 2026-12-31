@@ -14,6 +14,10 @@ struct SelectionGrid: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: SelectionGridController, context: Context) {
         controller.update($selection)
     }
+
+    static func dismantleUIViewController(_ controller: SelectionGridController, coordinator: Void) {
+        controller.finishSweep()
+    }
 }
 
 final class SelectionGridController: UICollectionViewController, UIGestureRecognizerDelegate {
@@ -24,6 +28,27 @@ final class SelectionGridController: UICollectionViewController, UIGestureRecogn
     private let badgeTag = 9207
     private var oldSize: CGSize = .zero
     private var oldScale: CGFloat = 0
+    private var columns = 3
+    private var link: CADisplayLink?
+    private var pointer = CGPoint.zero
+    private var lastHit: Int?
+    private let feedback = UISelectionFeedbackGenerator()
+
+    // CADisplayLink retains its target. A weak relay lets an interrupted
+    // selection disappear with its sheet, even as a frame is in flight.
+    @MainActor private final class Relay: NSObject {
+        weak var controller: SelectionGridController?
+        @objc func tick(_ sender: CADisplayLink) {
+            guard let controller else { sender.invalidate(); return }
+            controller.tick(sender)
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        finishSweep()
+    }
+
 
     init(items: [MediaItem], selection: Binding<IndexSet>) {
         self.items = items
@@ -56,7 +81,8 @@ final class SelectionGridController: UICollectionViewController, UIGestureRecogn
         guard size.width > 1, oldSize != size || oldScale != scale else { return }
         oldSize = size
         oldScale = scale
-        let columns = max(2, Int((size.width / 110).rounded()))
+        finishSweep()
+        columns = max(2, Int((size.width / 110).rounded()))
         let edge = floor((size.width - CGFloat(columns - 1)) * scale / CGFloat(columns)) / scale
         layout.itemSize = CGSize(width: edge, height: edge)
         layout.invalidateLayout()
@@ -108,7 +134,7 @@ final class SelectionGridController: UICollectionViewController, UIGestureRecogn
 
     private let emptyMark = UIImage(systemName: "circle")?.withTintColor(.white, renderingMode: .alwaysOriginal)
     private let filledMark = UIImage(systemName: "checkmark.circle.fill",
-                                     withConfiguration: UIImage.SymbolConfiguration(paletteColors: [.white, .systemBlue]))
+                                     withConfiguration: UIImage.SymbolConfiguration(paletteColors: [.white, UIColor(Style.accent)]))
 
     private func paint(_ cell: MediaCell, index: Int) {
         guard let badge = cell.contentView.viewWithTag(badgeTag) as? UIImageView else { return }
@@ -128,6 +154,7 @@ final class SelectionGridController: UICollectionViewController, UIGestureRecogn
         var set = selected.wrappedValue
         if set.contains(path.item) { set.remove(path.item) } else { set.insert(path.item) }
         selected.wrappedValue = set
+        feedback.selectionChanged()
         if let cell = collectionView.cellForItem(at: path) as? MediaCell { paint(cell, index: path.item) }
     }
 
@@ -139,22 +166,83 @@ final class SelectionGridController: UICollectionViewController, UIGestureRecogn
         let start = CGPoint(x: now.x - delta.x, y: now.y - delta.y)
         guard abs(velocity.x) > abs(velocity.y) * 1.25,
               let i = collectionView.indexPathForItem(at: start)?.item else { return false }
+        finishSweep()
+        feedback.prepare()
         sweep = SelectionSweep(original: selected.wrappedValue, start: i, count: items.count)
         return true
     }
 
     @objc private func swept(_ pan: UIPanGestureRecognizer) {
         guard let sweep else { return }
-        defer {
-            if pan.state != .began && pan.state != .changed { self.sweep = nil }
-        }
-        if pan.state == .cancelled || pan.state == .failed {
+        switch pan.state {
+        case .cancelled, .failed:
             selected.wrappedValue = sweep.original
-        } else if let i = collectionView.indexPathForItem(at: pan.location(in: collectionView))?.item {
-            let result = sweep.updated(through: i)
-            guard result != selected.wrappedValue else { return }
-            selected.wrappedValue = result
+            paintVisible()
+            finishSweep()
+        case .began, .changed, .ended:
+            let point = pan.location(in: collectionView)
+            pointer = CGPoint(x: point.x - collectionView.bounds.minX, y: point.y - collectionView.bounds.minY)
+            if pan.state == .began { feedback.selectionChanged() }
+            extendSweep()
+            if pan.state == .ended { finishSweep(); return }
+            if canScroll {
+                guard link == nil else { return }
+                let relay = Relay()
+                relay.controller = self
+                let clock = CADisplayLink(target: relay, selector: #selector(Relay.tick(_:)))
+                link = clock
+                clock.add(to: .main, forMode: .common)
+            } else { stopClock() }
+        default: break
         }
-        paintVisible()
+    }
+
+    private var velocity: CGFloat {
+        SweepScroll.velocity(y: pointer.y, height: collectionView.bounds.height)
+    }
+
+    private var canScroll: Bool {
+        let bottom = collectionView.contentSize.height - collectionView.bounds.height
+        let y = collectionView.contentOffset.y
+        return (velocity < 0 && y > 0) || (velocity > 0 && y < bottom)
+    }
+
+    private func tick(_ clock: CADisplayLink) {
+        guard sweep != nil, view.window != nil, canScroll,
+              UIApplication.shared.applicationState == .active else { stopClock(); return }
+        let offset = SweepScroll.offset(from: collectionView.contentOffset.y, velocity: velocity,
+                                        seconds: clock.targetTimestamp - clock.timestamp,
+                                        contentHeight: collectionView.contentSize.height,
+                                        height: collectionView.bounds.height)
+        collectionView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+        extendSweep()
+    }
+
+    private func extendSweep() {
+        guard let sweep else { return }
+        let bounds = collectionView.bounds
+        let point = CGPoint(x: bounds.minX + max(0, min(bounds.width - 1, pointer.x)),
+                            y: bounds.minY + max(0, min(bounds.height - 1, pointer.y)))
+        let hit = collectionView.indexPathForItem(at: point)?.item ??
+            SweepScroll.nearest(point: point, columns: columns, stride: layout.itemSize.height + layout.minimumLineSpacing,
+                                count: items.count, rightToLeft: collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        guard let hit, lastHit != hit else { return }
+        lastHit = hit
+        let updated = sweep.updated(through: hit)
+        if selected.wrappedValue != updated {
+            selected.wrappedValue = updated
+            paintVisible()
+        }
+    }
+
+    private func stopClock() {
+        link?.invalidate()
+        link = nil
+    }
+
+    func finishSweep() {
+        stopClock()
+        lastHit = nil
+        sweep = nil
     }
 }

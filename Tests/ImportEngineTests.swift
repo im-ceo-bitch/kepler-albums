@@ -317,3 +317,126 @@ final class ImportEngineTests: XCTestCase {
         XCTAssertNil(report.stop)
     }
 }
+
+extension ImportEngineTests {
+    func testRenamedCopiesRemainSearchableDuringDuplicateComparison() async throws {
+        let files = [file(1), file(2, copyOf: 1), file(3, copyOf: 1), file(4)]
+        var service = services(try receiptURL(), files: files)
+        service.compare = { candidates, _ in
+            XCTAssertEqual(candidates.count, 2)
+            let candidate = try XCTUnwrap(candidates.first)
+            XCTAssertEqual(candidate.primary.name, files[0].name)
+            XCTAssertEqual(candidate.primary.comparisonNames, files.prefix(3).map(\.name))
+            XCTAssertEqual(candidates.last?.primary.comparisonNames, [files[3].name])
+            // The visible original in Photos uses the suppressed third name.
+            let known = candidates.filter { $0.primary.comparisonNames.contains(files[2].name) }
+            return KnownOriginals(matches: Set(known.map(\.id)))
+        }
+        let result = try await ImportEngine(service).prepare(files.map(\.item), limited: false, progress: { _ in })
+        XCTAssertEqual(result.units.map(\.primary.item.id), [files[3].item.id])
+        XCTAssertEqual(result.holds.map(\.reason), [.repeated, .repeated, .visibleCopy])
+    }
+
+    func testLivePhotoAliasesStayWithTheCorrectResource() throws {
+        let files = [file(1, liveID: "pair"), file(2, video: true, liveID: "pair"),
+                     file(3, liveID: "pair", copyOf: 1), file(4, video: true, liveID: "pair", copyOf: 2)]
+        let plan = ImportPlan.assemble(files)
+        let unit = try XCTUnwrap(plan.units.first)
+        XCTAssertEqual(plan.liveCount, 1)
+        XCTAssertEqual(unit.primary.comparisonNames, [files[0].name, files[2].name])
+        XCTAssertEqual(unit.pairedVideo?.comparisonNames, [files[1].name, files[3].name])
+        XCTAssertEqual(unit.bytes, 20)
+        XCTAssertEqual(plan.holds.count, 2)
+    }
+
+    func testImpossibleCapacityCannotWrapOrReachWriter() async throws {
+        let left = file(1, bytes: Int64.max - 3, liveID: "pair")
+        let right = file(2, bytes: 4, video: true, liveID: "pair")
+        let pair = ImportPlan.assemble([left, right])
+        XCTAssertEqual(pair.bytes, .max)
+        let engine = ImportEngine(services(try receiptURL()))
+        for units in [pair.units, [ImportUnit(primary: left), ImportUnit(primary: right)],
+                      [ImportUnit(primary: file(3, bytes: -1))]] {
+            let report = await engine.write(units, progress: { _ in })
+            XCTAssertEqual(report.stop, .space)
+            XCTAssertEqual(report.attempted, 0)
+        }
+    }
+
+    func testLosingScopeWhileInspectingAbortsBeforePhotoComparison() async throws {
+        final class Access: @unchecked Sendable {
+            private let lock = NSLock()
+            private var allowed = true
+            func revoke() { lock.withLock { allowed = false } }
+            func check() -> Bool { lock.withLock { allowed } }
+        }
+        let access = Access()
+        let files = (0..<128).map { file($0) }
+        var service = services(try receiptURL(), files: files)
+        let inspect = service.inspect
+        service.inspect = { item in
+            if item.id == files[0].item.id { access.revoke() }
+            if item.id == files[16].item.id { XCTFail("Reading continued after scope change") }
+            return try await inspect(item)
+        }
+        service.compare = { _, _ in
+            XCTFail("A stale permission scope must block library comparisons")
+            return KnownOriginals()
+        }
+        do {
+            _ = try await ImportEngine(service).prepare(files.map(\.item), limited: false,
+                                                       sameAccess: { access.check() }, progress: { _ in })
+            XCTFail("Expected a stop due to permission scope change")
+        } catch ImportStop.access {}
+    }
+
+    func testCancelledComparisonDoesNotRequireAPhotoKitCompletion() async throws {
+        let gate = ImportReadGate()
+        let stopped = expectation(description: "Cancel a request whose identifier arrived late")
+        let task = Task {
+            try await gate.read {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return { stopped.fulfill() }
+            }
+        }
+        do {
+            _ = try await task.value
+            XCTFail("A cancelled read must not appear to be an absent copy")
+        } catch is CancellationError {}
+        await fulfillment(of: [stopped], timeout: 2)
+        gate.complete("late")
+    }
+
+    func testStalledComparisonIsInconclusiveAndCancelsUnderlyingRequest() async throws {
+        let gate = ImportReadGate(inactivity: .milliseconds(25))
+        let stopped = expectation(description: "Cancel an unresponsive request")
+        let result = try await gate.read {
+            gate.receivedChunk()
+            return { stopped.fulfill() }
+        }
+        XCTAssertNil(result)
+        await fulfillment(of: [stopped], timeout: 2)
+        gate.complete("late completion")
+    }
+
+    func testImmediateComparisonOnlyCompletesOnce() async throws {
+        let gate = ImportReadGate()
+        let result = try await gate.read {
+            gate.receivedChunk()
+            gate.complete("first")
+            gate.complete("second")
+            return { XCTFail("A completed request must not be cancelled") }
+        }
+        XCTAssertEqual(result, "first")
+    }
+
+    func testLargeImportThrottlesBurstsButReportsSlowAndFinalItemsImmediately() {
+        var meter = ImportMeter()
+        XCTAssertTrue(meter.due(1, of: 8663, now: 0))
+        let updates = (2...8660).filter { meter.due($0, of: 8663, now: UInt64($0) * 100_000) }
+        XCTAssertEqual(updates, [1250, 2500, 3750, 5000, 6250, 7500])
+        XCTAssertTrue(meter.due(8661, of: 8663, now: 10_000_000_000))
+        XCTAssertFalse(meter.due(8662, of: 8663, now: 10_000_000_001))
+        XCTAssertTrue(meter.due(8663, of: 8663, now: 10_000_000_002))
+    }
+}

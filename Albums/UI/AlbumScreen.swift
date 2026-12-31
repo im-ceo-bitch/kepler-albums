@@ -77,6 +77,7 @@ private final class SquareLayout: UICollectionViewLayout {
     private(set) var width: CGFloat = 0
     private(set) var pitch: CGFloat = 0
     private var count = 0
+    private var screenScale: CGFloat = 1
     private var gap: CGFloat { columns >= 9 ? 0.5 : 1 }
 
     override func prepare() {
@@ -84,6 +85,7 @@ private final class SquareLayout: UICollectionViewLayout {
         guard let cv = collectionView else { return }
         count = cv.numberOfItems(inSection: 0)
         width = cv.bounds.width
+        screenScale = max(1, cv.traitCollection.displayScale)
         pitch = (width + gap) / CGFloat(columns)
     }
 
@@ -105,8 +107,13 @@ private final class SquareLayout: UICollectionViewLayout {
         let column = indexPath.item % columns
         let row = indexPath.item / columns
         let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-        attr.frame = CGRect(x: CGFloat(column) * pitch, y: CGFloat(row) * pitch,
-                            width: max(0, pitch - gap), height: max(0, pitch - gap))
+        // Round boundaries, never the pitch itself. Rounding the pitch would
+        // accumulate visible error over thousands of rows.
+        let x = (CGFloat(column) * pitch * screenScale).rounded() / screenScale
+        let y = (CGFloat(row) * pitch * screenScale).rounded() / screenScale
+        let endX = ((CGFloat(column + 1) * pitch - gap) * screenScale).rounded() / screenScale
+        let endY = ((CGFloat(row + 1) * pitch - gap) * screenScale).rounded() / screenScale
+        attr.frame = CGRect(x: x, y: y, width: max(0, endX - x), height: max(0, endY - y))
         return attr
     }
 
@@ -131,6 +138,13 @@ final class GridController: UIViewController, UICollectionViewDelegate,
     private var lastDateKey: Int?
     private var badgeTask: Task<Void, Never>?
     private var previousWidth: CGFloat = 0
+    private var previousScale: CGFloat = 0
+    private var pinch: GridPinch?
+    private var warmPixels = CGSize.zero
+    private let feedback = UISelectionFeedbackGenerator()
+    private var month: DateInterval?
+    private let calendar = Calendar.autoupdatingCurrent
+    private var warmLimit: Int { min(90, layout.columns * 10) }
     private var pixels: CGSize {
         let edge = max(2, (layout.pitch - 0.5) * traitCollection.displayScale)
         return CGSize(width: edge, height: edge)
@@ -156,6 +170,7 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         grid.backgroundColor = .systemBackground
         grid.contentInsetAdjustmentBehavior = .never
         grid.alwaysBounceVertical = true
+        grid.accessibilityIdentifier = "archive.grid"
         grid.dataSource = self
         grid.delegate = self
         grid.prefetchDataSource = self
@@ -178,18 +193,25 @@ final class GridController: UIViewController, UICollectionViewDelegate,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard view.bounds.width > 1, view.bounds.height > 1 else { return }
-        let changed = previousWidth != view.bounds.width
-        let top = max(0, grid.contentOffset.y)
-        let first = Int(top / max(1, layout.pitch)) * layout.columns
-        previousWidth = view.bounds.width
-        if changed { stopWarming() }
-        grid.frame = view.bounds
+        let area = view.bounds.inset(by: view.safeAreaInsets)
+        guard area.width > 1, area.height > 1 else { return }
+        let changed = previousWidth != area.width || previousScale != traitCollection.displayScale
+        let top = max(0, grid.contentOffset.y) / max(1, layout.pitch)
+        let first = min(max(0, items.count - 1), Int(top) * layout.columns)
+        previousWidth = area.width
+        previousScale = traitCollection.displayScale
+        if changed {
+            stopWarming()
+            hideBadge()
+            pinch = nil
+        }
+        grid.frame = area
         if changed {
             layout.invalidateLayout()
             grid.layoutIfNeeded()
             let restored = pendingAnchor.flatMap { id in items.firstIndex { $0.id == id } }
             pendingAnchor = nil
-            reposition(index: restored ?? first, fraction: 0, screenY: 0)
+            reposition(index: restored ?? first, fraction: restored == nil ? top - floor(top) : 0, screenY: 0)
             refreshImages()
         }
     }
@@ -202,47 +224,76 @@ final class GridController: UIViewController, UICollectionViewDelegate,
             if isViewLoaded {
                 grid.reloadData()
                 grid.setContentOffset(.zero, animated: false)
-                dateBadge.alpha = 0
-                lastDateKey = nil
+                hideBadge()
             }
         }
-        guard layout.columns != columns, GridMath.densities.contains(columns) else { return }
+        guard pinch == nil, layout.columns != columns, GridMath.densities.contains(columns) else { return }
         if !isViewLoaded || grid.bounds.width <= 1 { layout.columns = columns; return }
-        resize(columns, at: CGPoint(x: grid.bounds.midX, y: grid.bounds.midY))
+        guard let anchor = focus(at: CGPoint(x: grid.bounds.midX, y: grid.bounds.midY)) else {
+            layout.columns = columns
+            layout.invalidateLayout()
+            return
+        }
+        resize(columns, anchor: anchor, screenY: grid.bounds.height * 0.5)
+    }
+
+    private func focus(at point: CGPoint) -> GridPinch? {
+        GridPinch(count: items.count, columns: layout.columns, pitch: layout.pitch,
+                  point: point, hit: grid.indexPathForItem(at: point)?.item,
+                  rightToLeft: grid.effectiveUserInterfaceLayoutDirection == .rightToLeft)
     }
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
-        guard gesture.state == .changed else { return }
-        let grow = gesture.scale > 1.24
-        guard grow || gesture.scale < 0.80 else { return }
-        let value = GridMath.columns(layout.columns, larger: grow)
-        gesture.scale = 1
-        guard value != layout.columns else { return }
-        resize(value, at: gesture.location(in: grid), trackAnchor: true)
-        saveDensity(value)
+        let point = gesture.location(in: grid)
+        switch gesture.state {
+        case .began:
+            pinch = focus(at: point)
+            if pinch != nil { feedback.prepare() }
+        case .changed:
+            guard var current = pinch else { return }
+            let columns = current.move(scale: gesture.scale)
+            pinch = current
+            guard columns != layout.columns else { return }
+            let y = max(0, min(grid.bounds.height, point.y - grid.bounds.minY))
+            resize(columns, anchor: current, screenY: y)
+            feedback.selectionChanged()
+            feedback.prepare()
+            onAnchor?(items[current.index].id)
+        case .ended, .cancelled, .failed:
+            if let pinch, layout.columns != pinch.startColumns { saveDensity(layout.columns) }
+            pinch = nil
+        default: break
+        }
     }
 
-    private func resize(_ columns: Int, at point: CGPoint, trackAnchor: Bool = false) {
-        guard layout.pitch > 0, !items.isEmpty else { return }
-        let row = Int(max(0, point.y) / layout.pitch)
-        let column = max(0, min(layout.columns - 1, Int(point.x / layout.pitch)))
-        let index = min(items.count - 1, grid.indexPathForItem(at: point)?.item ?? row * layout.columns + column)
-        if trackAnchor { onAnchor?(items[index].id) }
-        let fraction = point.y / layout.pitch - CGFloat(row)
-        let screenY = point.y - grid.contentOffset.y
+    private func resize(_ columns: Int, anchor: GridPinch, screenY: CGFloat) {
+        let oldPitch = layout.pitch
         stopWarming()
-        let changes = {
-            self.layout.columns = columns
-            self.layout.invalidateLayout()
-            self.grid.layoutIfNeeded()
-            self.reposition(index: index, fraction: fraction, screenY: screenY)
-            self.refreshImages()
+        hideBadge()
+        // Reflow only visible cells. Avoid a full-screen snapshot and unnecessary
+        // decoding of the unrelated rows at the old scroll offset.
+        let gap: CGFloat = columns >= 9 ? 0.5 : 1
+        let pitch = (grid.bounds.width + gap) / CGFloat(columns)
+        let rows = (items.count + columns - 1) / columns
+        let y = GridMath.anchorOffset(index: anchor.index, columns: columns, stride: Double(pitch),
+                                     fraction: Double(anchor.rowFraction), screenY: Double(screenY), minimum: 0,
+                                     maximum: Double(CGFloat(rows) * pitch - gap - grid.bounds.height))
+        UIView.performWithoutAnimation {
+            layout.columns = columns
+            layout.invalidateLayout()
+            grid.bounds.origin.y = CGFloat(y)
+            grid.layoutIfNeeded()
+            refreshImages()
         }
-        if UIAccessibility.isReduceMotionEnabled || grid.window == nil { changes() }
-        else {
-            UIView.transition(with: grid, duration: 0.17,
-                              options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
-                              animations: changes)
+        guard !UIAccessibility.isReduceMotionEnabled, grid.window != nil, layout.pitch > 0 else { return }
+        // Only animate the visible photos within their clips. Keep the selected
+        // frame visible throughout a fast succession of changes.
+        let cells = grid.visibleCells.compactMap { $0 as? MediaCell }
+        let ratio = max(0.90, min(1.14, oldPitch / layout.pitch))
+        for cell in cells { cell.photo.transform = CGAffineTransform(scaleX: ratio, y: ratio) }
+        UIView.animate(withDuration: 0.26, delay: 0, usingSpringWithDamping: 0.91,
+                       initialSpringVelocity: 0.35, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            for cell in cells { cell.photo.transform = .identity }
         }
     }
 
@@ -272,9 +323,21 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         return cell
     }
 
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
+                        forItemAt path: IndexPath) {
+        if items.indices.contains(path.item) { (cell as? MediaCell)?.configure(items[path.item], pixels: pixels) }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
+                        forItemAt path: IndexPath) {
+        (cell as? MediaCell)?.reset()
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt path: IndexPath) {
         grid.deselectItem(at: path, animated: false)
         guard presentedViewController == nil, items.indices.contains(path.item) else { return }
+        hideBadge()
+        stopWarming()
         let viewer = MediaViewerController(items: items, initialIndex: path.item) { [weak self] index in
             self?.reveal(index)
         }
@@ -299,20 +362,29 @@ final class GridController: UIViewController, UICollectionViewDelegate,
     }
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt paths: [IndexPath]) {
-        let fresh = paths.filter { items.indices.contains($0.item) && warm.insert($0).inserted }
-        ImagePipeline.shared.preheat(fresh.map { items[$0.item] }, pixels: pixels, start: true)
-        if warm.count > 160 {
-            let visible = grid.indexPathsForVisibleItems.first?.item ?? 0
-            let stale = warm.filter { abs($0.item - visible) > 130 }
+        guard grid.window != nil, presentedViewController == nil, layout.pitch > 0 else { return }
+        let target = pixels
+        if target != warmPixels { stopWarming(); warmPixels = target }
+        let center = Int(max(0, grid.bounds.midY) / layout.pitch) * layout.columns
+        let maxDistance = Int(ceil(grid.bounds.height / (2 * layout.pitch))) * layout.columns + warmLimit
+        if warm.count + paths.count > warmLimit {
+            let visible = Set(grid.indexPathsForVisibleItems)
+            let stale = warm.filter { abs($0.item - center) > maxDistance || visible.contains($0) }
             removeWarming(Array(stale))
         }
+        let fresh = paths.filter {
+            warm.count < warmLimit && items.indices.contains($0.item) && warm.insert($0).inserted
+        }
+        guard !fresh.isEmpty else { return }
+        ImagePipeline.shared.preheat(fresh.map { items[$0.item] }, pixels: target, start: true)
     }
     func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt paths: [IndexPath]) {
         removeWarming(paths)
     }
     private func removeWarming(_ paths: [IndexPath]) {
         let drop = paths.filter { warm.remove($0) != nil && items.indices.contains($0.item) }
-        ImagePipeline.shared.preheat(drop.map { items[$0.item] }, pixels: pixels, start: false)
+        guard !drop.isEmpty else { return }
+        ImagePipeline.shared.preheat(drop.map { items[$0.item] }, pixels: warmPixels, start: false)
     }
     private func stopWarming() { removeWarming(Array(warm)) }
 
@@ -331,32 +403,71 @@ final class GridController: UIViewController, UICollectionViewDelegate,
         if items.indices.contains(index) { onAnchor(items[index].id) }
     }
 
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { reportAnchor() }
-    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { reportAnchor() }
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { reportAnchor() }
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopWarming()
+        hideBadge()
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard grid.isDragging || grid.isDecelerating, layout.pitch > 0 else { return }
-        let first = Int(max(0, grid.contentOffset.y) / layout.pitch) * layout.columns
-        guard first != lastDateKey, items.indices.contains(first) else { return }
-        lastDateKey = first
-        guard let date = items[first].date else { dateBadge.alpha = 0; return }
-        dateBadge.text = date.formatted(.dateTime.month(.wide).year())
-        let size = dateBadge.intrinsicContentSize
-        let width = min(max(0, grid.bounds.width - 16), size.width + 26)
-        dateBadge.frame = CGRect(x: (grid.bounds.width - width) / 2, y: 12, width: width, height: size.height + 14)
-        dateBadge.layer.cornerRadius = dateBadge.bounds.height * 0.5
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        stopWarming()
+        if isViewLoaded && view.window == nil {
+            for case let cell as MediaCell in grid.visibleCells { cell.reset() }
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        refreshImages()
+    }
+
+    private func hideBadge() {
+        badgeTask?.cancel()
         dateBadge.layer.removeAllAnimations()
-        dateBadge.alpha = 1
+        dateBadge.alpha = 0
+        lastDateKey = nil
+        month = nil
+    }
+
+    private func finishScroll() {
+        reportAnchor()
+        guard dateBadge.alpha > 0 else { return }
         badgeTask?.cancel()
         badgeTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(540)) } catch { return }
             guard let self else { return }
             UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.17) {
                 self.dateBadge.alpha = 0
             }
         }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        badgeTask?.cancel()
+        lastDateKey = nil
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishScroll() }
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { finishScroll() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { finishScroll() }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard grid.isDragging || grid.isDecelerating, layout.pitch > 0, pinch == nil else { return }
+        let first = Int(max(0, grid.contentOffset.y) / layout.pitch) * layout.columns
+        guard first != lastDateKey, items.indices.contains(first) else { return }
+        lastDateKey = first
+        guard let date = items[first].date else { dateBadge.alpha = 0; return }
+        if let month, date >= month.start && date < month.end && dateBadge.alpha == 1 { return }
+        month = calendar.dateInterval(of: .month, for: date)
+        dateBadge.text = date.formatted(.dateTime.month(.wide).year())
+        let size = dateBadge.intrinsicContentSize
+        let width = min(max(0, grid.bounds.width - 16), size.width + 26)
+        dateBadge.frame = CGRect(x: grid.frame.midX - width / 2, y: grid.frame.minY + 12,
+                                 width: width, height: size.height + 14)
+        dateBadge.layer.cornerRadius = dateBadge.bounds.height * 0.5
+        dateBadge.layer.removeAllAnimations()
+        dateBadge.alpha = 1
     }
 }

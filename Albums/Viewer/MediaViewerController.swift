@@ -21,6 +21,18 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     private var lastReportedIndex: Int
     private var dwell: Task<Void, Never>?
     private var isOnscreen = false
+    private var isPulling = false
+    private var pullAnchor = CGPoint.zero
+    private var pullOffset = CGPoint.zero
+    private var returnAnimator: UIViewPropertyAnimator?
+    private weak var hiddenThumbnail: UIImageView?
+    private var hiddenAlpha: CGFloat = 1
+    private(set) var releaseDuration: TimeInterval = 0.285
+    private var warming: Task<Void, Never>?
+    private var warmTickets = [Int: ImageTicket]()
+    private var previews = [Int: UIImage]()
+    private var movingForward = true
+    private var suppressWarmingUntil = ContinuousClock.now
     private let layout = UICollectionViewFlowLayout()
     private(set) lazy var pager = UICollectionView(frame: .zero, collectionViewLayout: layout)
     private let backdrop = UIView()
@@ -108,6 +120,10 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         guard viewport != size, size.width > 0, size.height > 0, !sizing else { return }
         sizing = true
         viewport = size
+        if isPulling || returnAnimator != nil {
+            resetPull()
+            scheduleViewDate()
+        }
         pager.transform = .identity
         pager.frame = view.bounds
         layout.itemSize = size
@@ -122,14 +138,72 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         super.viewDidAppear(animated)
         isOnscreen = true
         scheduleViewDate()
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .screenChanged, argument: dateLabel)
+        }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        guard isViewLoaded else { return }
+        suppressWarmingUntil = ContinuousClock.now.advanced(by: .seconds(60))
+        releasePreviews()
+        for case let page as ViewerPage in pager.visibleCells { page.discardDetail() }
+    }
+
+    // A grid thumbnail is normally available. Only prime missing neighbors
+    // after a pause. Never warm video, a zoom-level image, or a cloud download.
+    private func releasePreviews() {
+        warming?.cancel()
+        warming = nil
+        warmTickets.values.forEach { $0.cancel() }
+        warmTickets.removeAll()
+        previews.removeAll()
+    }
+
+    private var canPrime: Bool {
+        let process = ProcessInfo.processInfo
+        return isOnscreen && !isClosing && !isPulling && !pager.isDragging && !pager.isDecelerating &&
+            UIApplication.shared.applicationState == .active && currentPage?.isMagnified == false &&
+            ContinuousClock.now >= suppressWarmingUntil && !process.isLowPowerModeEnabled &&
+            (process.thermalState == .nominal || process.thermalState == .fair)
+    }
+
+    private func primeNeighbors() {
+        warming?.cancel()
+        guard canPrime else { return }
+        let visible = index
+        let targets = ViewerMotion.neighbors(index: visible, count: items.count, forward: movingForward)
+        for other in warmTickets.keys.filter({ !targets.contains($0) }) {
+            warmTickets.removeValue(forKey: other)?.cancel()
+        }
+        previews = previews.filter { targets.contains($0.key) }
+        warming = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(175)) } catch { return }
+            guard let self, self.index == visible, self.canPrime else { return }
+            for other in targets where !self.items[other].isVideo {
+                guard self.warmTickets[other] == nil, self.previews[other] == nil,
+                      self.thumbnailAt?(other)?.image == nil else { continue }
+                self.warmTickets[other] = ImagePipeline.shared.request(self.items[other],
+                    pixels: CGSize(width: 512, height: 512), mode: .full, speculative: true) { [weak self] image in
+                        guard let self else { return }
+                        self.warmTickets[other] = nil
+                        guard self.canPrime, abs(self.index - other) == 1,
+                              let image, let cg = image.cgImage,
+                              cg.height > 0, cg.bytesPerRow <= 1_572_864 / cg.height else { return }
+                        self.previews[other] = image
+                    }
+            }
+        }
     }
 
     /// Only a settled, successfully loaded page counts as a view. Preheating a
     /// thumbnail or passing over an item in a fast swipe never touches history.
     private func scheduleViewDate() {
         dwell?.cancel()
-        guard isOnscreen, currentPage?.ready == true, !isClosing, !pager.isDragging,
+        guard isOnscreen, currentPage?.ready == true, !isClosing, !isPulling, !pager.isDragging,
               !pager.isDecelerating, UIApplication.shared.applicationState == .active else { return }
+        primeNeighbors()
         let visible = index
         dwell = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
@@ -147,6 +221,8 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
 
     override func viewDidDisappear(_ animated: Bool) {
         isOnscreen = false
+        releasePreviews()
+        resetPull()
         dwell?.cancel()
         super.viewDidDisappear(animated)
         stopPlayback()
@@ -287,6 +363,9 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     }
 
     @objc private func appDidEnterBackground(_ notification: Notification) {
+        releasePreviews()
+        if !isClosing { resetPull() }
+        for case let page as ViewerPage in pager.visibleCells { page.discardDetail() }
         dwell?.cancel()
         stopPlayback()
     }
@@ -316,6 +395,7 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     private func closeRevokedItem() {
         // Also dismiss a player presented over this controller after revocation.
         isClosing = true
+        releasePreviews()
         stopPlayback()
         for case let page as ViewerPage in pager.visibleCells { page.clearPage() }
         presentingViewController?.dismiss(animated: false)
@@ -339,16 +419,33 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     @objc private func nextPage() { move(to: index + 1) }
 
     private func move(to target: Int) {
-        guard items.indices.contains(target), !isClosing, !pager.isDragging, !pager.isDecelerating else { return }
+        guard items.indices.contains(target), !isClosing, !isPulling, !pager.isDragging, !pager.isDecelerating else { return }
+        dwell?.cancel()
         stopPlayback()
         pager.isScrollEnabled = true
         let animate = !UIAccessibility.isReduceMotionEnabled && !UIAccessibility.isVoiceOverRunning
         pager.setContentOffset(CGPoint(x: CGFloat(target) * viewport.width, y: 0), animated: animate)
-        if !animate { settlePage() }
+        if !animate {
+            pager.layoutIfNeeded()
+            settlePage()
+        }
     }
 
     override func accessibilityPerformEscape() -> Bool {
         closeViewer()
+        return true
+    }
+
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        let nextIndex: Int
+        switch direction {
+        case .left, .next: nextIndex = index + 1
+        case .right, .previous: nextIndex = index - 1
+        default: return super.accessibilityScroll(direction)
+        }
+        guard items.indices.contains(nextIndex), !isClosing, !isPulling,
+              !pager.isDragging, !pager.isDecelerating else { return false }
+        move(to: nextIndex)
         return true
     }
 
@@ -365,7 +462,10 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
         guard let page = cell as? ViewerPage else { return }
-        page.show(items[indexPath.item], initialPreview: thumbnailAt?(indexPath.item)?.image)
+        let offset = indexPath.item
+        warmTickets.removeValue(forKey: offset)?.cancel()
+        let primer = previews.removeValue(forKey: offset) ?? thumbnailAt?(offset)?.image
+        page.show(items[offset], initialPreview: primer)
         page.onPreviewLoaded = { [weak self] in
             guard let self, self.index == indexPath.item else { return }
             self.scheduleViewDate()
@@ -400,6 +500,7 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         let nearest = Int((scrollView.contentOffset.x / viewport.width).rounded())
         guard items.indices.contains(nearest), nearest != index else { return }
         stopPlayback()
+        movingForward = nearest > index
         index = nearest
         refreshLabels()
     }
@@ -423,8 +524,10 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
     // MARK: Drag down
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = gestureRecognizer as? UIPanGestureRecognizer, !isClosing, !pager.isDecelerating,
-              !pager.isDragging, currentPage?.isMagnified == false else { return false }
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer, isOnscreen, !isClosing,
+              presentedViewController == nil, !pager.isDecelerating, !pager.isDragging,
+              abs(pager.contentOffset.x - CGFloat(index) * viewport.width) < 1,
+              currentPage?.isMagnified == false else { return false }
         return ViewerMotion.accepts(pan.velocity(in: view))
     }
 
@@ -437,29 +540,88 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
         return true
     }
 
+    private func restoreThumbnail() {
+        if let hiddenThumbnail, hiddenThumbnail.alpha == 0 { hiddenThumbnail.alpha = hiddenAlpha }
+        hiddenThumbnail = nil
+    }
+
+    private func resetPull() {
+        returnAnimator?.stopAnimation(true)
+        returnAnimator = nil
+        isPulling = false
+        pager.transform = .identity
+        backdrop.alpha = 1
+        controls.forEach { $0.alpha = barsVisible ? 1 : 0 }
+        restoreThumbnail()
+    }
+
+    private func beginPull(_ pan: UIPanGestureRecognizer) {
+        dwell?.cancel()
+        warming?.cancel()
+        stopPlayback()
+        isPulling = true
+        // An interrupted spring can be grabbed again before it reaches rest.
+        // Recover distance before changing the contact point.
+        let delta = pan.translation(in: view)
+        let touch = pan.location(in: view)
+        let oldAnchor = pullAnchor
+        pullAnchor = CGPoint(x: touch.x - delta.x - view.bounds.midX, y: touch.y - delta.y - view.bounds.midY)
+        pullOffset = .zero
+        if let animator = returnAnimator {
+            let transform = pager.layer.presentation()?.affineTransform() ?? pager.transform
+            animator.stopAnimation(true)
+            returnAnimator = nil
+            pullAnchor = oldAnchor
+            pullOffset = CGPoint(x: (transform.tx - oldAnchor.x * (1 - transform.a)) / 0.84,
+                                 y: max(0, transform.ty - oldAnchor.y * (1 - transform.a)))
+        }
+        if hiddenThumbnail == nil, let tile = thumbnailAt?(index), tile.window != nil {
+            hiddenAlpha = tile.alpha
+            hiddenThumbnail = tile
+            tile.alpha = 0
+        }
+    }
+
     @objc private func dragToClose(_ pan: UIPanGestureRecognizer) {
+        guard !isClosing else { return }
+        if pan.state == .began { beginPull(pan) }
+        guard isPulling else { return }
         let reduced = UIAccessibility.isReduceMotionEnabled
-        let motion = ViewerMotion(delta: pan.translation(in: view), speed: pan.velocity(in: view).y,
-                                  height: view.bounds.height, reducedMotion: reduced)
+        let delta = pan.translation(in: view)
+        let offset = CGPoint(x: delta.x + pullOffset.x, y: delta.y + pullOffset.y)
+        let motion = ViewerMotion(delta: offset, speed: pan.velocity(in: view).y,
+                                  height: view.bounds.height, reducedMotion: reduced, anchor: pullAnchor)
         switch pan.state {
-        case .began:
-            stopPlayback()
-        case .changed:
+        case .began, .changed:
             pager.transform = CGAffineTransform(translationX: motion.translation.x, y: motion.translation.y)
                 .scaledBy(x: motion.scale, y: motion.scale)
             backdrop.alpha = motion.backgroundAlpha
             controls.forEach { $0.alpha = barsVisible ? motion.controlsAlpha : 0 }
         case .ended, .cancelled, .failed:
+            isPulling = false
             if pan.state == .ended, motion.shouldClose {
+                releaseDuration = motion.finishDuration
                 closeViewer()
             } else {
-                UIView.animate(withDuration: reduced ? 0.1 : 0.29, delay: 0,
-                               usingSpringWithDamping: 0.93, initialSpringVelocity: 0,
-                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                let timing = UISpringTimingParameters(dampingRatio: 0.94,
+                    initialVelocity: CGVector(dx: 0, dy: motion.returnVelocity))
+                let animator = reduced
+                    ? UIViewPropertyAnimator(duration: 0.12, curve: .easeOut, animations: nil)
+                    : UIViewPropertyAnimator(duration: 0.34, timingParameters: timing)
+                returnAnimator = animator
+                animator.addAnimations { [weak self] in
+                    guard let self else { return }
                     self.pager.transform = .identity
                     self.backdrop.alpha = 1
                     self.controls.forEach { $0.alpha = self.barsVisible ? 1 : 0 }
                 }
+                animator.addCompletion { [weak self] _ in
+                    guard let self else { return }
+                    self.returnAnimator = nil
+                    self.restoreThumbnail()
+                    self.scheduleViewDate()
+                }
+                animator.startAnimation()
             }
         default: break
         }
@@ -467,8 +629,13 @@ final class MediaViewerController: UIViewController, UICollectionViewDataSource,
 
     @objc private func closeViewer() {
         guard !isClosing, presentedViewController == nil else { return }
-        settlePage()
+        if returnAnimator != nil { resetPull() }
+        restoreThumbnail()
         isClosing = true
+        dwell?.cancel()
+        releasePreviews()
+        // Resolve the real target again after rotation, off-screen paging or a grid resize.
+        if items.indices.contains(index) { onIndexChange(index) }
         stopPlayback()
         dismiss(animated: true)
     }

@@ -73,6 +73,12 @@ private struct DiscoveryDay: Equatable {
     }
 }
 
+private struct MemoryRefresh: Equatable {
+    let day: DiscoveryDay
+    let history: UUID
+    let revision: UInt64
+}
+
 private struct SearchRefresh: Equatable {
     let day: DiscoveryDay
     let collections: UUID?
@@ -117,6 +123,9 @@ struct ArchiveTabs<Dashboard: View>: View {
     @State private var search: ArchiveSearch?
     @State private var searchResult: Album?
     @State private var pulse = 0
+    @State private var timelineFor: DiscoveryDay?
+    @State private var searchFor: SearchRefresh?
+    @State private var memoriesFor: MemoryRefresh?
     @State private var memoryTicket = UUID()
     @Environment(\.scenePhase) private var scene
 
@@ -138,10 +147,7 @@ struct ArchiveTabs<Dashboard: View>: View {
         NativeBar(selection: $selection, library: libraryRoot, albums: albumRoot,
                   memories: memoriesRoot, search: searchRoot)
             .onChange(of: selection) { _, next in
-                if next == .memories {
-                    pulse &+= 1
-                    if memoryPath.isEmpty { memoryTicket = UUID() }
-                }
+                if next == .memories { pulse &+= 1 }
             }
             .onChange(of: detailActive, initial: true) { _, active in
                 store.detailActive = active
@@ -164,26 +170,54 @@ struct ArchiveTabs<Dashboard: View>: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 refreshDay()
             }
-            .task(id: day) {
-                let snapshot = await DiscoveryBuilder.timeline(all, day: day)
-                if !Task.isCancelled { timeline = snapshot }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                releaseHiddenIndexes()
             }
-            .task(id: memoryTicket) {
-                let snapshot = await DiscoveryBuilder.memories(all, day: day)
-                if !Task.isCancelled && memoryPath.isEmpty { memories = snapshot }
-            }
-            .task(id: searchRefresh) {
-                // Personal albums are loaded after the first catalog frame. Wait
-                // for this source to finish binding, even when its book is empty.
-                guard personalReady else { return }
-                let groups = catalog.automatic + catalog.named + named
-                let snapshot = await DiscoveryBuilder.search(all, albums: groups, day: day)
-                if !Task.isCancelled { search = snapshot }
-            }
+            // The album dashboard can open without indexing three other tabs.
+            // Switching away cancels unfinished work. Completed indexes survive
+            // tab switches until their inputs change or iOS requests memory.
+            .task(id: selection == .library ? day : nil) { await prepareTimeline() }
+            .task(id: selection == .memories ? memoryTicket : nil) { await prepareMemories() }
+            .task(id: selection == .search ? searchRefresh : nil) { await prepareSearch() }
             .onChange(of: personal.revision) { _, _ in
                 if personal.ready, let current = searchPath.last, current.hasPrefix("source/personal/"),
                    personal.album(id: current) == nil { searchPath.removeAll() }
             }
+    }
+
+    private func releaseHiddenIndexes() {
+        if selection != .library && libraryPath.isEmpty { timeline = nil; timelineFor = nil }
+        if selection != .memories && memoryPath.isEmpty { memories = nil; memoriesFor = nil }
+        if selection != .search && searchPath.isEmpty { search = nil; searchFor = nil }
+    }
+
+    private func prepareTimeline() async {
+        let expected = day
+        guard selection == .library, timelineFor != expected else { return }
+        let snapshot = await DiscoveryBuilder.timeline(all, day: expected)
+        guard !Task.isCancelled, expected == day, selection == .library else { return }
+        timeline = snapshot
+        timelineFor = expected
+    }
+
+    private func prepareMemories() async {
+        guard selection == .memories, memoryPath.isEmpty else { return }
+        let expected = MemoryRefresh(day: day, history: historyChange, revision: await ViewingHistory.shared.revision)
+        guard !Task.isCancelled, memoriesFor != expected || memories == nil else { return }
+        let snapshot = await DiscoveryBuilder.memories(all, day: expected.day)
+        guard !Task.isCancelled, selection == .memories, memoryPath.isEmpty else { return }
+        memories = snapshot
+        memoriesFor = expected
+    }
+
+    private func prepareSearch() async {
+        let expected = searchRefresh
+        guard selection == .search, personalReady, searchFor != expected else { return }
+        let groups = catalog.automatic + catalog.named + named
+        let snapshot = await DiscoveryBuilder.search(all, albums: groups, day: expected.day)
+        guard !Task.isCancelled, selection == .search, expected == searchRefresh else { return }
+        search = snapshot
+        searchFor = expected
     }
 
     private func refreshDay() {

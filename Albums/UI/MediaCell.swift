@@ -7,7 +7,30 @@ final class MediaCell: UICollectionViewCell {
     private let kind = UIImageView()
     private let duration = UILabel()
     private var ticket: ImageTicket?
-    private var identity: String?
+    private var represented: MediaItem?
+    private var spokenTitle: String?
+    private static let videoIcon = UIImage(systemName: "video.fill")
+    private static let favoriteIcon = UIImage(systemName: "heart.fill")
+    private static let liveIcon = UIImage(systemName: "livephoto")
+
+    // Formatting dates for every skipped row did expensive work in a fast
+    // fling. Build the full localized description only when a client asks.
+    override var accessibilityLabel: String? {
+        get {
+            if let spokenTitle { return spokenTitle }
+            guard let item = represented else { return super.accessibilityLabel }
+            var tags = [item.isVideo ? L("Video", "Видео") : L("Photo", "Фото")]
+            if let date = item.date { tags.append(date.formatted(date: .abbreviated, time: .shortened)) }
+            if item.isLivePhoto { tags.append("Live Photo") }
+            if item.isFavorite { tags.append(L("Favorite", "В избранном")) }
+            if item.isScreenshot { tags.append(L("Screenshot", "Снимок экрана")) }
+            if let text = duration.text { tags.append(text) }
+            spokenTitle = tags.joined(separator: ", ")
+            return spokenTitle
+        }
+        set { spokenTitle = newValue }
+    }
+
     private var resolution = CGSize.zero
     private var generation = 0
     private var edge: CGFloat { contentView.bounds.width }
@@ -44,7 +67,8 @@ final class MediaCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        photo.frame = contentView.bounds
+        photo.bounds = CGRect(origin: .zero, size: contentView.bounds.size)
+        photo.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
         unavailable.frame = contentView.bounds
         shade.frame = CGRect(x: 0, y: edge - 36, width: edge, height: 36)
         kind.frame = CGRect(x: 5, y: edge - 20, width: 14, height: 14)
@@ -59,27 +83,17 @@ final class MediaCell: UICollectionViewCell {
     }
 
     func configure(_ item: MediaItem, pixels: CGSize) {
-        guard identity != item.id || resolution != pixels else { return }
-        if identity != item.id { reset() }
-        ticket?.cancel()
-        identity = item.id
+        guard represented?.id != item.id || resolution != pixels else { return }
+        if represented?.id != item.id {
+            reset()
+            represented = item
+            kind.image = item.isVideo ? Self.videoIcon :
+                item.isFavorite ? Self.favoriteIcon : item.isLivePhoto ? Self.liveIcon : nil
+            duration.text = item.duration.flatMap(Self.durationText)
+        } else { ticket?.cancel() }
         resolution = pixels
         generation += 1
         let current = generation
-        var tags = [item.isVideo ? L("Video", "Видео") : L("Photo", "Фото")]
-        if let date = item.date { tags.append(date.formatted(date: .abbreviated, time: .shortened)) }
-        if item.isLivePhoto { tags.append("Live Photo") }
-        if item.isFavorite { tags.append(L("Favorite", "В избранном")) }
-        if item.isScreenshot { tags.append(L("Screenshot", "Снимок экрана")) }
-        let symbol: String?
-        if item.isVideo { symbol = "video.fill" }
-        else if item.isFavorite { symbol = "heart.fill" }
-        else if item.isLivePhoto { symbol = "livephoto" }
-        else { symbol = nil }
-        kind.image = symbol.flatMap { UIImage(systemName: $0) }
-        duration.text = item.duration.flatMap(Self.durationText)
-        if let text = duration.text { tags.append(text) }
-        accessibilityLabel = tags.joined(separator: ", ")
         unavailable.isHidden = true
         setNeedsLayout()
         ticket = ImagePipeline.shared.request(item, pixels: pixels, mode: .thumbnail) { [weak self] image in
@@ -101,7 +115,9 @@ final class MediaCell: UICollectionViewCell {
         generation += 1
         ticket?.cancel()
         ticket = nil
-        identity = nil
+        represented = nil
+        photo.layer.removeAllAnimations()
+        photo.transform = .identity
         photo.image = nil
         photo.isHidden = false
         photo.alpha = 1

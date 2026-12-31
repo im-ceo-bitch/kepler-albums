@@ -10,6 +10,7 @@ actor ViewingHistory {
     private var book: ViewingLog?
     private var pending: Task<Void, Never>?
     private var dirty = false
+    private(set) var revision: UInt64 = 0
     private var enabled: Bool { UserDefaults.standard.object(forKey: Self.preference) as? Bool ?? true }
 
     private func location() throws -> URL {
@@ -44,6 +45,7 @@ actor ViewingHistory {
         guard enabled else { return }
         do { try load() } catch { return } // Never replace an unreadable protected file.
         book?.record(Self.digest(id), at: date)
+        revision &+= 1
         dirty = true
         guard pending == nil else { return }
         pending = Task {
@@ -73,6 +75,7 @@ actor ViewingHistory {
         pending?.cancel()
         pending = nil
         book = ViewingLog()
+        revision &+= 1
         dirty = false
     }
 }

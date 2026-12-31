@@ -29,7 +29,9 @@ enum PhotoBridge {
             self.video = video
         }
 
-        init(_ file: ImportFile) { self.init(file.name, video: file.item.isVideo) }
+        static func candidates(for file: ImportFile) -> [Self] {
+            file.comparisonNames.map { Slot($0, video: file.item.isVideo) }
+        }
 
         init?(_ resource: PHAssetResource) {
             guard !resource.originalFilename.isEmpty else { return nil }
@@ -60,7 +62,9 @@ enum PhotoBridge {
 
         var wanted = Set<Slot>()
         for unit in units {
-            for file in unit.files where !file.name.isEmpty { wanted.insert(Slot(file)) }
+            for file in unit.files {
+                for slot in Slot.candidates(for: file) where !slot.name.isEmpty { wanted.insert(slot) }
+            }
         }
         guard !wanted.isEmpty else { return KnownOriginals(uncertain: Set(units.map(\.id))) }
 
@@ -87,16 +91,15 @@ enum PhotoBridge {
         var unreadable = Set<Slot>()
         var evidence: [Identity: Evidence] = [:]
         var result = KnownOriginals()
-        // Bound UI updates to roughly 100 per scan, including large archives.
-        let interval = units.count <= 100 ? 1 : 16 * ((units.count + 1599) / 1600)
+        var meter = ImportMeter()
         for (index, unit) in units.enumerated() {
             try Task.checkCancellation()
-            if index.isMultiple(of: interval) {
+            if index.isMultiple(of: 16) {
                 guard try access() == initial else { throw PhotoBridgeError.accessChanged }
             }
-            let primary = Identity(slot: Slot(unit.primary), digest: unit.primary.digest)
-            let companion = unit.pairedVideo.map { Identity(slot: Slot($0), digest: $0.digest) }
-            let slots = [primary.slot] + (companion.map { [$0.slot] } ?? [])
+            let primary = Slot.candidates(for: unit.primary)
+            let companion = unit.pairedVideo.map { Slot.candidates(for: $0) } ?? []
+            let slots = primary + companion
             // Even if many selected files share a name, hash each candidate only once.
             for slot in slots {
                 guard let candidates = pending.removeValue(forKey: slot) else { continue }
@@ -117,10 +120,20 @@ enum PhotoBridge {
                 }
             }
 
-            let still = evidence[primary] ?? Evidence()
+            func combined(_ slots: [Slot], _ digest: String) -> Evidence {
+                var output = Evidence()
+                for slot in slots {
+                    guard let found = evidence[Identity(slot: slot, digest: digest)] else { continue }
+                    output.originals.formUnion(found.originals)
+                    output.paired.formUnion(found.paired)
+                    output.alternate = output.alternate || found.alternate
+                }
+                return output
+            }
+            let still = combined(primary, unit.primary.digest)
             let unknown = slots.contains { $0.name.isEmpty || unreadable.contains($0) }
-            if let companion {
-                let clip = evidence[companion] ?? Evidence()
+            if let video = unit.pairedVideo {
+                let clip = combined(companion, video.digest)
                 if !still.originals.isDisjoint(with: clip.paired) {
                     result.matches.insert(unit.id)
                 } else if still.hasComponent || clip.hasComponent || unknown {
@@ -132,7 +145,7 @@ enum PhotoBridge {
                 result.uncertain.insert(unit.id)
             }
             let done = index + 1
-            if done.isMultiple(of: interval) || done == units.count { progress(done) }
+            if meter.due(done, of: units.count) { progress(done) }
         }
         try Task.checkCancellation()
         guard try access() == initial else { throw PhotoBridgeError.accessChanged }
@@ -285,54 +298,34 @@ enum PhotoBridge {
     }
 }
 
-/// PhotoKit delivers chunks and its final callback on the same serial queue.
-/// Only the request ID and cancellation state are shared with the calling task.
+/// The result gate owns cancellation and the inactivity timeout. Protect the
+/// hash separately, since a final callback may race with the cancellation.
 private final class ResourceDigest: @unchecked Sendable {
     private let lock = NSLock()
     private let manager = PHAssetResourceManager.default()
-    private var requestID: PHAssetResourceDataRequestID?
-    private var cancelled = false
-    private var finished = false
     private var hash = SHA256()
     private var receivedData = false
 
     func read(_ resource: PHAssetResource) async throws -> String? {
-        let digest: String? = try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            return await withCheckedContinuation { reply in
-                let options = PHAssetResourceRequestOptions()
-                options.isNetworkAccessAllowed = false
-                let id = manager.requestData(for: resource, options: options) { [self] bytes in
-                    if !bytes.isEmpty {
-                        hash.update(data: bytes)
-                        receivedData = true
-                    }
-                } completionHandler: { [self] error in
-                    lock.withLock {
-                        requestID = nil
-                        finished = true
-                    }
-                    guard error == nil, receivedData else {
-                        reply.resume(returning: nil)
-                        return
-                    }
-                    reply.resume(returning: hash.finalize().map { String(format: "%02x", $0) }.joined())
+        let gate = ImportReadGate()
+        return try await gate.read { [self] in
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = false
+            let id = manager.requestData(for: resource, options: options) { [self] bytes in
+                guard !bytes.isEmpty else { return }
+                gate.receivedChunk()
+                lock.withLock {
+                    hash.update(data: bytes)
+                    receivedData = true
                 }
-                let stop = lock.withLock {
-                    guard !finished else { return false }
-                    requestID = id
-                    return cancelled
+            } completionHandler: { [self] error in
+                let digest: String? = lock.withLock {
+                    guard error == nil, receivedData else { return nil }
+                    return hash.finalize().map { String(format: "%02x", $0) }.joined()
                 }
-                if stop { manager.cancelDataRequest(id) }
+                gate.complete(digest)
             }
-        } onCancel: { [self] in
-            let id = lock.withLock {
-                cancelled = true
-                return requestID
-            }
-            if let id { manager.cancelDataRequest(id) }
+            return { [self] in manager.cancelDataRequest(id) }
         }
-        try Task.checkCancellation()
-        return digest
     }
 }

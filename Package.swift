@@ -15,6 +15,6 @@ let package = Package(
             "Collections/OrganizeButton.swift", "Collections/PersonalAlbums.swift", "Collections/SelectionGrid.swift"
         ]),
         .testTarget(name: "AlbumsTests", dependencies: ["Albums"], path: "Tests",
-                    exclude: ["ImagePipelineTests.swift", "FolderIndexTests.swift"])
+                    exclude: ["ImagePipelineTests.swift", "FolderIndexTests.swift", "GalleryInterfaceTests.swift"])
     ]
 )

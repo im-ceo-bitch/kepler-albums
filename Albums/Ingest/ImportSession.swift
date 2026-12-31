@@ -100,7 +100,10 @@ final class ImportSession: ObservableObject {
             do {
                 try Task.checkCancellation()
                 guard authorization == .authorized || authorization == .limited else { throw ImportStop.access }
-                let prepared = try await Self.engine.prepare(items, limited: authorization == .limited, progress: update)
+                let expected = authorization
+                let prepared = try await Self.engine.prepare(items, limited: expected == .limited, sameAccess: {
+                    PHPhotoLibrary.authorizationStatus(for: .readWrite) == expected
+                }, progress: update)
                 let capacity = await Self.measure()
                 try Task.checkCancellation()
                 guard authorization == PHPhotoLibrary.authorizationStatus(for: .readWrite) else { throw ImportStop.access }

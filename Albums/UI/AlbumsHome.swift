@@ -95,6 +95,11 @@ struct AlbumsHome: View {
         } message: { Text(store.notice ?? "") }
     }
 
+    init(store: LibraryStore, initialTab: ArchiveTab = .albums) {
+        self.store = store
+        _tab = State(initialValue: initialTab)
+    }
+
     private var blocking: Bool {
         guard let source = store.loading else { return false }
         return store.catalog == nil || store.choice != source || source == .folder

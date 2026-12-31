@@ -46,7 +46,8 @@ private final class CoverLoader: ObservableObject {
     private var version = 0
 
     func start(_ item: MediaItem, pixels: CGFloat) {
-        guard ticket == nil else { return }
+        guard pixels.isFinite, pixels > 1 else { return }
+        ticket?.cancel()
         if identity != item.id { image = nil }
         version += 1
         let request = version
@@ -55,8 +56,8 @@ private final class CoverLoader: ObservableObject {
         ticket = ImagePipeline.shared.request(item, pixels: CGSize(width: pixels, height: pixels),
                                                mode: .thumbnail) { [weak self] image in
             guard let self, request == version else { return }
-            self.image = image
-            self.unavailable = image == nil
+            if let image { self.image = image }
+            self.unavailable = self.image == nil
             self.ticket = nil
         }
     }
@@ -86,7 +87,10 @@ struct Cover: View {
                 }
             }
             .frame(width: side, height: side)
-            .onAppear { loader.start(item, pixels: side * scale) }
+            .onAppear { loader.start(item, pixels: (side * scale).rounded()) }
+            .onChange(of: (side * scale).rounded()) { _, target in
+                loader.start(item, pixels: target)
+            }
             .onDisappear { loader.stop() }
         }
         .aspectRatio(1, contentMode: .fit)

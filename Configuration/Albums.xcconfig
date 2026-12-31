@@ -1,6 +1,6 @@
 // Shared settings. Supply the signing team in the untracked Local.xcconfig for device builds.
 ALBUMS_BUNDLE_ID = app.iumrah.albums
-MARKETING_VERSION = 0.3.0
-CURRENT_PROJECT_VERSION = 3
+MARKETING_VERSION = 1.0
+CURRENT_PROJECT_VERSION = 4
 CODE_SIGN_STYLE = Automatic
 #include? "Local.xcconfig"

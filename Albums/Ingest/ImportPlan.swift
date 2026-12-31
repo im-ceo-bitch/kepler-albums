@@ -34,7 +34,7 @@ struct ImportPlan: Sendable {
     var units: [ImportUnit] = []
     var holds: [ImportHold] = []
     var limited = false
-    var bytes: Int64 { units.reduce(0) { $0 + $1.bytes } }
+    var bytes: Int64 { ImportUnit.totalBytes(units) }
     var liveCount: Int { units.filter { $0.pairedVideo != nil }.count }
     var videoCount: Int { units.filter { $0.primary.item.isVideo }.count }
     var fileCount: Int { units.count + liveCount }
@@ -44,19 +44,28 @@ struct ImportPlan: Sendable {
     static func assemble(_ files: [ImportFile], unreadable: [ImportHold] = []) -> Self {
         var plan = Self(holds: unreadable)
         var resources = Set<String>()
+        var aliases = [String: Set<String>]()
         var byIdentifier = [String: [ImportFile]]()
         var unique = [ImportFile]()
         for file in files {
             guard resources.insert(file.digest).inserted else {
+                aliases[file.digest, default: []].insert(file.name)
                 plan.holds.append(ImportHold(file.item, .repeated))
                 continue
             }
             unique.append(file)
             if let key = file.liveID { byIdentifier[key, default: []].append(file) }
         }
+        func includingAliases(_ source: ImportFile) -> ImportFile {
+            guard var names = aliases[source.digest] else { return source }
+            names.remove(source.name)
+            var result = source
+            result.comparisonAliases = names.sorted()
+            return result
+        }
         for file in unique {
             guard let key = file.liveID else {
-                plan.units.append(ImportUnit(primary: file))
+                plan.units.append(ImportUnit(primary: includingAliases(file)))
                 continue
             }
             guard let components = byIdentifier.removeValue(forKey: key) else { continue }
@@ -66,7 +75,7 @@ struct ImportPlan: Sendable {
                 plan.holds += components.map { ImportHold($0.item, .unpaired) }
                 continue
             }
-            plan.units.append(ImportUnit(primary: still, pairedVideo: motion))
+            plan.units.append(ImportUnit(primary: includingAliases(still), pairedVideo: includingAliases(motion)))
         }
         return plan
     }

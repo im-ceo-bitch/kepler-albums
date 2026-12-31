@@ -57,7 +57,7 @@ struct ImportSheet: View {
         guard session.phase == .finished, let report = session.result,
               let plan = session.plan else { return false }
         return report.stop == nil && report.saved > 0 && report.problems.isEmpty &&
-            report.saved == plan.units.count
+            plan.holds.isEmpty && report.saved == plan.units.count
     }
 
     private var introduction: some View {
@@ -174,7 +174,7 @@ struct ImportSheet: View {
                           systemImage: "exclamationmark.triangle")
                 }
                 Text(L("Only accessible originals with the same filename are compared by content. Renamed or hidden copies may be missed.",
-                       "По содержимому сверяются доступные оригиналы с тем же именем. Переименованные и скрытые копии могут остаться незамеченными."))
+                       "Сверяем содержимое доступных оригиналов с именами из выбора. Переименованные и скрытые копии могут остаться незамеченными."))
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button { confirming = true } label: {
                     Label(L("Save to Photos", "Сохранить в «Фото»"), systemImage: "square.and.arrow.down")

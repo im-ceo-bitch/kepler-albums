@@ -292,3 +292,17 @@ final class LibraryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension LibraryStore {
+    /// An isolated in-memory source for simulator tests. No saved bookmark,
+    /// last source, PhotoKit observer or personal collection gets installed.
+    convenience init(previewCatalog: Catalog, title: String) {
+        self.init()
+        started = true
+        choice = .folder
+        name = title
+        catalog = previewCatalog
+    }
+}
+#endif

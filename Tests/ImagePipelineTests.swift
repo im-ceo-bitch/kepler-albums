@@ -75,3 +75,58 @@ final class ImagePipelineTests: XCTestCase {
         await fulfillment(of: [done], timeout: 5)
     }
 }
+
+extension ImagePipelineTests {
+    @MainActor func testChangeOfSourceInsideSharedCompletionRevokesRemainingDeliveries() async throws {
+        let item = try fixture()
+        let done = expectation(description: "Both listeners received an answer")
+        done.expectedFulfillmentCount = 2
+        var outcomes: [Bool] = []
+        let pipeline = ImagePipeline.shared
+        let tickets = (0..<2).map { _ in
+            pipeline.request(item, pixels: .init(width: 128, height: 128), mode: .thumbnail) { result in
+                outcomes.append(result != nil)
+                if outcomes.count == 1 { pipeline.clear() }
+                done.fulfill()
+            }
+        }
+        defer { tickets.forEach { $0.cancel() } }
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertEqual(outcomes, [true, false])
+    }
+
+    @MainActor func testStoppingPreheatAfterAdoptionDoesNotDropVisibleResult() async throws {
+        let item = try fixture()
+        let pipeline = ImagePipeline.shared
+        let size = CGSize(width: 90, height: 90)
+        let done = expectation(description: "Visible work survived grid resize")
+        pipeline.preheat([item], pixels: size, start: true)
+        let ticket = pipeline.request(item, pixels: size, mode: .thumbnail) { result in
+            XCTAssertEqual(result?.cgImage?.height, 90)
+            done.fulfill()
+        }
+        pipeline.preheat([item], pixels: size, start: false)
+        let next = CGSize(width: 40, height: 40)
+        pipeline.preheat([item], pixels: next, start: true)
+        pipeline.preheat([item], pixels: next, start: false)
+        defer { ticket.cancel() }
+        await fulfillment(of: [done], timeout: 5)
+    }
+
+    @MainActor func testVisiblePageAdoptsNeighborEvenWhenSpeculationIsCancelled() async throws {
+        let item = try fixture()
+        let size = CGSize(width: 512, height: 512)
+        let pipeline = ImagePipeline.shared
+        let done = expectation(description: "Current page owns request")
+        let speculative = pipeline.request(item, pixels: size, mode: .full, speculative: true) { _ in
+            XCTFail("A cancelled adjacent-page listener received a result")
+        }
+        let visible = pipeline.request(item, pixels: size, mode: .full) { result in
+            XCTAssertEqual(result?.cgImage?.width, 512)
+            done.fulfill()
+        }
+        speculative.cancel()
+        defer { visible.cancel() }
+        await fulfillment(of: [done], timeout: 5)
+    }
+}
